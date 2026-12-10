@@ -160,7 +160,6 @@ class MainWindow(QWidget):
         self.overview.recent.view_all.connect(lambda: self.open_page("history"))
         self.overview.recent.open_guide.connect(self.open_guide)
         self.hotkeys.open_guide.connect(self.open_guide)
-        self.sidebar.dev_mode_clicked.connect(self.show_dev_mode)
         self.guide.finished.connect(lambda: self.open_page("overview"))
         self.appearance.restart_requested.connect(self.restart)
         controller.notify.connect(self.snackbar.show_message)
@@ -248,16 +247,6 @@ class MainWindow(QWidget):
         self.snackbar.raise_()  # switching raises the new page, which would cover a message still showing
         self.sidebar.set_current(index)
 
-    def show_dev_mode(self) -> None:
-        """Show the Hotkeys page scrolled to the developer mode switch.
-
-        Returns:
-            None
-
-        """
-        self.open_page("hotkeys")
-        self.hotkeys.ensureWidgetVisible(self.hotkeys.dev)
-
     def open_guide(self) -> None:
         """Show the how-to guide.
 
@@ -268,7 +257,7 @@ class MainWindow(QWidget):
         self.open_page("guide")
 
     def _make_tray_menu(self) -> QMenu:
-        """Create the tray icon's menu: open, the hotkeys and developer mode switches, and quit.
+        """Create the tray icon's menu: open, the hotkeys switch, and quit.
 
         The checks follow the app both ways: a change made in the window (or by F6) shows in the menu.
         The menu is made even without a system tray, so it is always there to test.
@@ -287,10 +276,6 @@ class MainWindow(QWidget):
         # `triggered` only fires for the user's clicks, so setting the check to follow the app doesn't loop back.
         self.tray_hotkeys.triggered.connect(lambda on: self.c.set_hotkeys(enabled=on))
         self.c.hotkeys_changed.connect(self.tray_hotkeys.setChecked)
-        self.tray_dev = menu.addAction(tr("Developer mode"))
-        self.tray_dev.setCheckable(True)
-        self.tray_dev.setChecked(bool(self.sm.settings.logic.dev_mode))
-        self.tray_dev.triggered.connect(self._on_tray_dev_mode)
         menu.addSeparator()
         self.tray_quit = menu.addAction(tr("Quit"))
         self.tray_quit.triggered.connect(self.quit)
@@ -314,26 +299,6 @@ class MainWindow(QWidget):
         tray.activated.connect(lambda reason: self.restore() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
         tray.show()
         return tray
-
-    def _on_tray_dev_mode(self, on: bool) -> None:  # noqa: FBT001
-        """Turn developer mode off at once from the tray, or show its warning in the window before turning it on.
-
-        Args:
-            on (bool): The menu check's new state.
-
-        Returns:
-            None
-
-        """
-        if not on:
-            self.sm.update("logic", dev_mode=False)
-            return
-        self.tray_dev.setChecked(bool(self.sm.settings.logic.dev_mode))  # stays off until the user confirms
-        if self.sm.settings.logic.dev_mode:
-            return
-        self.restore()
-        self.show_dev_mode()
-        self.hotkeys.dev.ask()
 
     def _on_event(self, event: HotkeyEvent) -> None:
         """Play the sound and show the pop-up for a hotkey event.
@@ -372,8 +337,6 @@ class MainWindow(QWidget):
         """
         if field == "gui.always_on_top":
             self._apply_on_top(bool(value))
-        elif field == "logic.dev_mode":
-            self.tray_dev.setChecked(bool(value))
         elif field == "keys.stop_key":
             self.sidebar.update()  # the card names the pause key
 

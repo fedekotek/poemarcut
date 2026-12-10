@@ -32,8 +32,6 @@ def _make_mine(m: settings_mod.SettingsManager) -> None:
         price_endings="charm",
         enter_after_calcprice=False,
         price_delay=1.5,
-        dev_mode=True,
-        combo_open_delay=1.0,
     )
     m.update("keys", copyitem_key="f9", show_window_key="f7")
     m.update("currency", currencies=["divine", "exalted", "vaal"], leagues=["Dawn", "Standard"], active_league="Dawn")
@@ -86,9 +84,7 @@ def test_per_machine_settings_are_not_exported(manager: settings_mod.SettingsMan
     data = load(shared.read_text(encoding="utf-8"), Loader=SafeLoader)
 
     assert set(data) == {"poemarcut_settings", "logic", "currency", "keys", "gui"}
-    assert "dev_mode" not in data["logic"]
     assert "price_delay" not in data["logic"]
-    assert "combo_open_delay" not in data["logic"]
     assert set(data["currency"]) == {"currencies"}
     assert set(data["gui"]) == {"always_on_top", "minimize_to_tray", "show_toast", "sounds"}
 
@@ -99,13 +95,12 @@ def test_import_leaves_per_machine_settings_alone(manager: settings_mod.Settings
     friend = _write(
         tmp_path / "friend.yaml",
         {
-            "logic": {"discount_percent": 20, "dev_mode": True, "price_delay": 4.0},
+            "logic": {"discount_percent": 20, "price_delay": 4.0},
             "currency": {"currencies": ["chaos", "exalted"], "active_league": "Other", "autoupdate": True},
             "gui": {"show_toast": True, "start_with_windows": False, "guide_seen": False, "position": {"x": 0, "y": 0}},
             "keys": {"copyitem_key": "f1"},
         },
     )
-    manager.update("logic", dev_mode=False)  # a file must never turn developer mode on
 
     manager.import_shared(friend)
     after = manager.settings
@@ -116,9 +111,7 @@ def test_import_leaves_per_machine_settings_alone(manager: settings_mod.Settings
         True,
         "f1",
     )
-    assert after.logic.dev_mode is False
     assert after.logic.price_delay == before["logic"]["price_delay"]
-    assert after.logic.combo_open_delay == before["logic"]["combo_open_delay"]
     dumped = after.model_dump()
     for name in ("leagues", "active_league", "league_chosen", "autoupdate", "separate_league_settings"):
         assert dumped["currency"][name] == before["currency"][name], name

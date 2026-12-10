@@ -80,7 +80,7 @@ _event_callback: Callable[[HotkeyEvent], None] | None = None
 # Seconds to wait after sending ctrl+c before reading the copied item text from the clipboard.
 _ITEM_COPY_DELAY = 0.15
 
-# A reprice key (or the developer mode combo key) pressed again within this many seconds of the previous
+# A reprice key pressed again within this many seconds of the previous
 # reprice finishing, with no other hotkey in between, is ignored: an accidental double tap must not cut the
 # price twice. Key presses queue on the worker thread, so a double tap's second press runs right after the first.
 REPRICE_REPEAT_GUARD = 0.6
@@ -661,31 +661,6 @@ def _right_click() -> None:
         pyautogui.rightClick()
 
 
-def _handle_dev_combo(settings_manager: settings.SettingsManager) -> None:
-    """Developer mode: copy the item, open its price dialog and reprice it in one key press.
-
-    This does three game actions and reads the clipboard twice in one press, which GGG's
-    third-party policy doesn't allow. It only runs when the user turned developer mode on
-    (off by default, behind a warning); the normal keys stay one action each.
-
-    Args:
-        settings_manager (settings.SettingsManager): Settings, passed on to the reprice step.
-
-    Returns:
-        None
-
-    """
-    logger.warning("Developer mode one-key reprice: copy, open and reprice in one press.")
-    _handle_copy_item()
-    with _state_lock:
-        copied = _last_price is not None
-    if not copied:
-        return  # the copy step already told the user what went wrong; don't right-click blindly
-    _right_click()
-    time.sleep(settings_manager.settings.logic.combo_open_delay)  # let the price dialog open
-    _handle_calc_price(settings_manager)
-
-
 def _now() -> float:
     """Return the time for the double-press guard (tests replace this to move the clock).
 
@@ -796,11 +771,6 @@ def _dispatch(pressed: set[str], settings_manager: settings.SettingsManager) -> 
         _right_click()
     elif "calcprice_key" in pressed:
         _guarded_reprice("calcprice_key", lambda: _handle_calc_price(settings_manager))
-    elif "combo_key" in pressed:
-        if settings_manager.settings.logic.dev_mode:
-            _guarded_reprice("combo_key", lambda: _handle_dev_combo(settings_manager))
-        else:
-            logger.debug("One-key reprice pressed while developer mode is off; ignored.")
     elif "enter_key" in pressed:
         reset_repeat_guard()
         if not settings_manager.settings.logic.enter_after_calcprice:

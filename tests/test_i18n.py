@@ -162,10 +162,10 @@ def test_tr_in_speaks_the_given_language() -> None:
 
 
 def test_ggg_policy_quotes_stay_english() -> None:
-    """The quoted GGG rules (About page, developer-mode dialog) are never translated (CLAUDE.md)."""
-    from poemarcut.ui import about_page, dev_mode  # noqa: PLC0415
+    """The quoted GGG rules on the About page are never translated (CLAUDE.md)."""
+    from poemarcut.ui import about_page  # noqa: PLC0415
 
-    quotes = [quote for quote, _note in about_page.POLICY_QUOTES] + list(dev_mode.BROKEN_RULES)
+    quotes = [quote for quote, _note in about_page.POLICY_QUOTES]
     assert quotes
     assert not [quote for quote in quotes if quote in es.CATALOG]
 

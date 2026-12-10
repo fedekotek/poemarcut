@@ -1,4 +1,4 @@
-"""Keys are named one way everywhere: hotkey messages, the developer mode panel and the Hotkeys page."""
+"""Keys are named one way everywhere: hotkey messages and the Hotkeys page."""
 
 import os
 import subprocess
@@ -11,7 +11,6 @@ import pytest
 import poemarcut
 from poemarcut import hotkeys, keyboard, settings
 from poemarcut.ui import widgets
-from poemarcut.ui.dev_mode import DevModePanel
 
 
 @pytest.mark.parametrize(
@@ -29,12 +28,6 @@ def test_hotkey_messages_use_the_same_label(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert keyboard._key_name("copyitem_key") == "Page Up"
     assert keyboard._key_name("rightclick_key") == "F2"
-
-
-def test_dev_mode_panel_uses_the_same_label() -> None:
-    panel = SimpleNamespace(sm=SimpleNamespace(settings=SimpleNamespace(keys=settings.KeySettings(combo_key="page_down"))))
-
-    assert DevModePanel._combo_key(panel) == "Page Down"  # type: ignore[arg-type]
 
 
 def test_hotkeys_module_does_not_load_qt() -> None:

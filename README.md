@@ -22,7 +22,7 @@ PoEMarcut does the maths instead. Hover an item, press F1, F2, F3, and its price
     <td width="50%"><img src="docs/screenshots/currencies.png" alt="Currencies: league, your currencies sorted by live value"><br><sub><b>Currencies</b>: your league and currencies, sorted by live value.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/hotkeys.png" alt="Hotkeys: the game keys, PoEMarcut's own keys and developer mode"><br><sub><b>Hotkeys</b>: rebind any key; the game keys are kept apart from PoEMarcut's own.</sub></td>
+    <td width="50%"><img src="docs/screenshots/hotkeys.png" alt="Hotkeys: the game keys and PoEMarcut's own keys"><br><sub><b>Hotkeys</b>: rebind any key; the game keys are kept apart from PoEMarcut's own.</sub></td>
     <td width="50%"><img src="docs/screenshots/light.png" alt="Overview in the light theme with the gold accent"><br><sub><b>Appearance</b>: dark or light, mono or gold.</sub></td>
   </tr>
 </table>
@@ -77,7 +77,7 @@ Playing more than one league? Turn on **Separate settings for each league**, and
 
 **Hotkeys** has the game keys (copy, open, reprice, confirm) and PoEMarcut's own keys: pause, and an optional **Show PoEMarcut** key that brings the window to the front from anywhere, the game included. If you'd rather press Enter yourself, turn off **Reprice also confirms** and use `F4` after F3. A second F3 within 0.6 s is ignored, so a double tap can't cut twice.
 
-**General** covers start-up (start with Windows, start in the tray), the window (always on top, minimize to tray), feedback (pop-ups, and optional sounds for when pop-ups can't show over a fullscreen game), and sharing: **Export…** saves your pricing, currencies, hotkeys and window choices to a file a friend can **Import…**. League, delays, start-up and developer mode are never in that file.
+**General** covers start-up (start with Windows, start in the tray), the window (always on top, minimize to tray), feedback (pop-ups, and optional sounds for when pop-ups can't show over a fullscreen game), and sharing: **Export…** saves your pricing, currencies, hotkeys and window choices to a file a friend can **Import…**. League, delays and start-up are never in that file.
 
 **Appearance** switches between Dark and Light, and between a plain Mono accent and a PoE-style Gold. It also switches the language between English and Español, after a restart (the first start follows Windows).
 
@@ -95,9 +95,6 @@ PoEMarcut is built to follow [GGG's third-party tool policy](https://www.pathofe
 > The resulting function may only perform one action that interacts with the game (sending a single chat message or command counts as one action).
 >
 > Reading from the screen or clipboard may only be performed once per manual key press.
-
-### Developer mode (at your own risk)
-**Hotkeys → Developer mode** adds one key (F5 by default) that copies, opens and reprices in a single press. That's three game actions and two clipboard reads per press, which **breaks the rules above and can get your account banned**. It's off by default, asks you to confirm before it turns on, and the sidebar shows when it's on. F1, F2 and F3 keep working one step at a time either way.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 

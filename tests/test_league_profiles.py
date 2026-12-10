@@ -75,7 +75,7 @@ def test_only_pricing_settings_are_per_league(manager: settings_mod.SettingsMana
 
     s = manager.settings
     assert s.logic.discount_percent == 10  # Dawn's own
-    assert (s.logic.enter_after_calcprice, s.logic.price_delay, s.logic.dev_mode) == (False, 1.0, False)
+    assert (s.logic.enter_after_calcprice, s.logic.price_delay) == (False, 1.0)
     assert s.keys.copyitem_key == "f9"
 
 

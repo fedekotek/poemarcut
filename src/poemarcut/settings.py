@@ -154,10 +154,6 @@ class KeySettings(BaseModel):
     )
     enter_key: str = Field(default="f4", description="Presses Enter to confirm the new price in the dialog")
     stop_key: str = Field(default="f6", description="Stops listening for hotkeys until turned back on")
-    combo_key: str = Field(
-        default="f5",
-        description="Developer mode only: copies the item, opens its price dialog and reprices it in one press",
-    )
     show_window_key: str = Field(
         default="",
         description="Brings the PoEMarcut window to the front, from anywhere (not a game action). Off if empty",
@@ -239,19 +235,6 @@ class LogicSettings(PricingSettings):
         ge=0.1,
         le=5.0,
         description="Delay in seconds between copying the old price and pasting the new one",
-    )
-    dev_mode: bool = Field(
-        default=False,
-        description=(
-            "Developer mode: lets combo_key copy, open and reprice in one press. This breaks GGG's "
-            "one-action-per-key-press rule and can get the account banned; off by default, use at your own risk"
-        ),
-    )
-    combo_open_delay: float = Field(
-        default=0.35,
-        ge=0.1,
-        le=3.0,
-        description="Developer mode: seconds to wait for the price dialog to open before repricing",
     )
 
 
@@ -591,8 +574,7 @@ def with_league_profiles(old: PoEMSettings, new: PoEMSettings) -> tuple[PoEMSett
 
 # What Export settings writes and Import settings reads: how you price and use the keys, nothing tied to one PC.
 # Left out on purpose, and kept as they are when a file is imported:
-# - logic.dev_mode: a file must never turn on the one-key reprice that breaks GGG's rules; it needs its warning.
-# - logic.price_delay, logic.combo_open_delay: tuned to how fast this PC and its game respond.
+# - logic.price_delay: tuned to how fast this PC and its game respond.
 # - currency.leagues, active_league, league_chosen: the league list is a cache and a friend may play another league;
 #   autoupdate, separate_league_settings and league_profiles belong to how this PC keeps prices and settings.
 # - gui.position, size, start_with_windows, start_minimized, guide_seen: this PC's screen and start-up.
