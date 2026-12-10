@@ -80,6 +80,7 @@ class Controller(QObject):
     notify = pyqtSignal(str, str)  # message, tone ("ok" or "warn") for the snackbar
     refreshing_changed = pyqtSignal(bool)
     history_changed = pyqtSignal()
+    show_window_requested = pyqtSignal()  # the show window key was pressed
 
     _prices_loaded = pyqtSignal(object, bool)  # PriceData, whether the Refresh button asked for it
     _leagues_loaded = pyqtSignal(object)
@@ -470,6 +471,9 @@ class Controller(QObject):
             None
 
         """
+        if event.kind == "show_window":  # not about an item: no pop-up, and the copied item stays
+            self.show_window_requested.emit()
+            return
         if event.kind == "copied":
             self.last_copied = event
         else:

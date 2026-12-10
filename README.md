@@ -42,6 +42,10 @@ If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkey
 
 Without `F1` the item's currency is unknown, so F3 still lowers the number but never switches currency.
 
+Pressing F3 twice by accident only cuts once: a second press within 0.6 s of the first one finishing is ignored (pressing F1 or F2 in between always counts as a new item).
+
+Set a **Show PoEMarcut** key in **Hotkeys** (off by default) to bring the window to the front from any app, the game included, even when it's hidden in the tray.
+
 ### How F3 picks the new price
 F3 aims for the discount (default 10%) and only uses whole numbers, so the real cut is usually a bit more or less.
 
@@ -66,6 +70,8 @@ Why this is the rule: in large field studies buyers react to the *leftmost digit
 ### Currencies
 Pick your league at the top of **Currencies** (the current challenge league is picked for you on first start). Add any merchant currency (Annulment, Vaal, …) there too. F3 only switches between currencies on your list; items priced in other currencies are lowered in their own currency. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
 
+Playing more than one league? Turn on **Separate settings for each league** (off by default) and each league keeps its own **Pricing** settings and currency list. Switching league saves the current ones for the league you leave and brings back the new league's; a league you haven't used yet starts with the current ones. Turning it off keeps the current league's settings for every league.
+
 ### History and stats
 Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV. When you quit after lowering something, a pop-up in the corner of the screen sums up the session for a few seconds ("42 items lowered · 1.30 Divine given up · average cut 12%"); click it to close right away.
 
@@ -73,7 +79,7 @@ Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices t
 **About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
 
 ## GGG TOS Compliance
-Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:
+Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. The optional Show PoEMarcut key only brings PoEMarcut's own window forward and sends nothing to the game. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:
 
 > Macros must be invoked manually by the user (automated invocations such as but not limited to: timers, reacting to file changes, or from reading the screen are not allowed).
 >
@@ -96,6 +102,8 @@ Alternatively [run the source from the command line](#running-from-the-command-l
 
 ## Settings
 Everything is set in the window and saved to `settings.yaml` in `%APPDATA%\PoEMarcut`, together with the price cache, currency icons, `history.jsonl` and `poemarcut.log` (**About → Open folder**). A `settings.yaml` from an older version in the folder you start the app from is copied over once, and old PoE1/PoE2 settings are converted.
+
+To share your setup, **Window → Settings file → Export…** saves your pricing, currency list, hotkeys and window choices (always on top, minimize to tray, pop-ups, sounds) to a readable `.yaml` file (or `.json`) that a friend loads with **Import…**. What belongs to one PC is left out and stays as it is on import: league and league list, paste and dialog delays, window position and size, start-up options, automatic price updates and per-league settings. Developer mode is never exported or imported, so a file can't turn it on. Import checks the whole file first; if anything is wrong it says what and changes nothing.
 
 ## Credits
 - The original [PoEMarcut](https://github.com/cdrg/poemarcut) is by **cdrg**. Support them on [ko-fi](https://ko-fi.com/I2I7ROZFD) or [Patreon](https://patreon.com/cdrpt), or join their [Discord](https://discord.gg/gRMjT5gVms).

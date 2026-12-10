@@ -83,3 +83,38 @@ def is_poe_game_window() -> bool:
         return False
 
     return executable in POE_GAME_EXECUTABLES
+
+
+def bring_to_front(hwnd: int) -> bool:
+    """Make one of PoEMarcut's own windows the foreground window, on Windows.
+
+    Windows only lets the app that got the last input take the foreground, and a hotkey press goes to
+    another app (often the game). So for a moment PoEMarcut's input is attached to that app's thread, the
+    way Windows allows (Qt does the same for "always activate"). Nothing is sent to the other app.
+
+    Args:
+        hwnd (int): Native handle of the window to bring forward.
+
+    Returns:
+        bool: True if the window is in front now; always False off Windows.
+
+    """
+    if platform.system() != "Windows":
+        return False
+    try:
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        window = wintypes.HWND(hwnd)
+        foreground = user32.GetForegroundWindow()
+        their_thread = user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        our_thread = kernel32.GetCurrentThreadId()
+        attached = bool(their_thread and their_thread != our_thread and user32.AttachThreadInput(our_thread, their_thread, True))  # noqa: FBT003
+        try:
+            user32.BringWindowToTop(window)
+            return bool(user32.SetForegroundWindow(window))
+        finally:
+            if attached:
+                user32.AttachThreadInput(our_thread, their_thread, False)  # noqa: FBT003
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        logger.exception("Could not bring the window to the front.")
+        return False

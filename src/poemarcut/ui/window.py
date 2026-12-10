@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import settings, sound
+from poemarcut import focus, settings, sound
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
@@ -643,6 +643,7 @@ class MainWindow(QWidget):
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
+        controller.show_window_requested.connect(self.bring_to_front)
         self.sm.settings_changed.connect(self._on_setting)
 
         self._save_timer = QTimer(self)
@@ -843,6 +844,21 @@ class MainWindow(QWidget):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def bring_to_front(self) -> None:
+        """Show the window for the show window key: out of the tray or taskbar, raised and focused.
+
+        The key is pressed in another app (often the game), and Windows doesn't let a background app
+        take the focus on its own, so `focus.bring_to_front` helps on Windows.
+
+        Returns:
+            None
+
+        """
+        if self._quitting:
+            return
+        self.restore()
+        focus.bring_to_front(int(self.winId()))
 
     def quit(self) -> None:
         """Save, stop the hotkeys and quit; after a session with reprices, sum it up for a moment first.

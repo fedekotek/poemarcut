@@ -7,8 +7,23 @@ import tempfile
 # `poemarcut.settings` is imported, because it picks the settings file at import time.
 os.environ["POEMARCUT_HOME"] = tempfile.mkdtemp(prefix="poemarcut-tests-")
 
+import sys
+
 import pytest
 from PyQt6.QtWidgets import QApplication
+
+
+@pytest.fixture(autouse=True)
+def _reset_reprice_guard() -> None:
+    """Forget the last reprice before each test, so the double-press guard can't ignore a test's first F3.
+
+    Returns:
+        None
+
+    """
+    keyboard = sys.modules.get("poemarcut.keyboard")  # nothing to reset until a test imports it
+    if keyboard is not None:
+        keyboard.reset_repeat_guard()
 
 
 @pytest.fixture(scope="session")

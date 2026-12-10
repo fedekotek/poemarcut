@@ -44,7 +44,7 @@ class HotkeyEvent:
     """Something a hotkey did, for the GUI (recent list, status, pop-up).
 
     Attributes:
-        kind: "copied", "repriced", "warning" or "error".
+        kind: "copied", "repriced", "warning" or "error"; "show_window" asks the GUI to come to the front.
         message: Text to show the user.
         item_name: Name of the item involved, if known.
         old_price: Price before, if known.
@@ -56,7 +56,7 @@ class HotkeyEvent:
 
     """
 
-    kind: Literal["copied", "repriced", "warning", "error"]
+    kind: Literal["copied", "repriced", "warning", "error", "show_window"]
     message: str
     item_name: str | None = None
     old_price: int | None = None
@@ -72,6 +72,12 @@ _event_callback: Callable[[HotkeyEvent], None] | None = None
 
 # Seconds to wait after sending ctrl+c before reading the copied item text from the clipboard.
 _ITEM_COPY_DELAY = 0.15
+
+# A reprice key (or the developer mode combo key) pressed again within this many seconds of the previous
+# reprice finishing, with no other hotkey in between, is ignored: an accidental double tap must not cut the
+# price twice. Key presses queue on the worker thread, so a double tap's second press runs right after the first.
+REPRICE_REPEAT_GUARD = 0.6
+_last_reprice_done: float | None = None  # monotonic time the last reprice finished; None after any other hotkey
 
 # Cache parsed bindings so we don't re-parse on every key event.
 # Parsed binding format: ('special', Key) | ('char', str) | ('vk', int) | ('scan', int)
@@ -654,6 +660,95 @@ def _handle_dev_combo(settings_manager: settings.SettingsManager) -> None:
     _handle_calc_price(settings_manager)
 
 
+def _now() -> float:
+    """Return the time for the double-press guard (tests replace this to move the clock).
+
+    Returns:
+        float: Seconds from `time.monotonic`.
+
+    """
+    return time.monotonic()
+
+
+def reset_repeat_guard() -> None:
+    """Forget the last reprice, so the next reprice key press always runs (any other hotkey does this).
+
+    Returns:
+        None
+
+    """
+    global _last_reprice_done  # noqa: PLW0603
+    with _state_lock:
+        _last_reprice_done = None
+
+
+def _guarded_reprice(name: str, handler: Callable[[], None]) -> None:
+    """Run a reprice key's handler, unless it's the second press of an accidental double tap.
+
+    Args:
+        name (str): KeySettings field of the pressed key, for the log.
+        handler (Callable[[], None]): The key's handler.
+
+    Returns:
+        None
+
+    """
+    global _last_reprice_done  # noqa: PLW0603
+    with _state_lock:
+        done = _last_reprice_done
+    since = _now() - done if done is not None else None
+    if since is not None and since < REPRICE_REPEAT_GUARD:
+        logger.info("Ignored %s: pressed %.2f s after the previous reprice finished (double tap).", _key_name(name), since)
+        return
+    try:
+        handler()
+    finally:
+        with _state_lock:
+            _last_reprice_done = _now()
+
+
+def _show_window() -> None:
+    """Ask the GUI to bring the PoEMarcut window to the front. Not a game action, so it works anywhere.
+
+    Returns:
+        None
+
+    """
+    logger.info("Show window key pressed.")
+    _emit(HotkeyEvent(kind="show_window", message="Show PoEMarcut"))
+
+
+def _current_bindings(settings_manager: settings.SettingsManager) -> dict[str, tuple[str, Any]] | None:
+    """Return the parsed hotkey bindings, re-parsing only after the settings changed. Unset keys are left out.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings to read the keys from.
+
+    Returns:
+        dict[str, tuple[str, Any]] | None: KeySettings field -> parsed binding, or None if the keys can't be read.
+
+    """
+    try:
+        key_strs: dict[str, str] = settings_manager.settings.keys.model_dump()
+    except (AttributeError, TypeError, ValueError):
+        logger.exception("Failed to read key strings from settings.")
+        return None
+
+    with _parsed_keys_lock:
+        if _cached_key_strs != key_strs:
+            _parsed_keys.clear()
+            for k, v in key_strs.items():
+                if not v:
+                    continue  # an optional key that isn't set, e.g. show_window_key
+                try:
+                    _parsed_keys[k] = keyorkeycode_from_str(key_str=v)
+                except ValueError:
+                    logger.exception("Invalid hotkey binding '%s' for key '%s'; skipping.", v, k)
+            _cached_key_strs.clear()
+            _cached_key_strs.update(key_strs)
+        return dict(_parsed_keys)
+
+
 def on_release(  # noqa: C901, PLR0912
     key: Key | KeyCode | None,
 ) -> bool:
@@ -669,52 +764,46 @@ def on_release(  # noqa: C901, PLR0912
     if key is None or not isinstance(key, (Key, KeyCode)):
         return True
 
-    if not is_poe_game_window():
-        return True
-
     try:
         settings_manager: settings.SettingsManager = settings.settings_manager
-        try:
-            key_strs: dict[str, str] = settings_manager.settings.keys.model_dump()
-        except (AttributeError, TypeError, ValueError):
-            logger.exception("Failed to read key strings from settings.")
+        bindings = _current_bindings(settings_manager)
+        if bindings is None:
             return True
-
-        with _parsed_keys_lock:
-            if _cached_key_strs != key_strs:
-                _parsed_keys.clear()
-                for k, v in key_strs.items():
-                    try:
-                        _parsed_keys[k] = keyorkeycode_from_str(key_str=v)
-                    except ValueError:
-                        logger.exception("Invalid hotkey binding '%s' for key '%s'; skipping.", v, k)
-                _cached_key_strs.clear()
-                _cached_key_strs.update(key_strs)
-            bindings = dict(_parsed_keys)
 
         def _pressed(name: str) -> bool:
             binding = bindings.get(name)
             return binding is not None and binding_matches(event_key=key, binding=binding)
 
+        if not is_poe_game_window():
+            # Only the show window key works outside the game: it doesn't touch the game.
+            if _pressed("show_window_key"):
+                _show_window()
+            return True
+
         if _pressed("copyitem_key"):
+            reset_repeat_guard()  # another hotkey in between: the next reprice press isn't a double tap
             _handle_copy_item()
         elif _pressed("rightclick_key"):
+            reset_repeat_guard()
             # Only right-click here: GGG's macro rules allow one game interaction per key press,
             # so copying the item (copyitem_key) stays a separate hotkey.
             _right_click()
         elif _pressed("calcprice_key"):
-            _handle_calc_price(settings_manager)
+            _guarded_reprice("calcprice_key", lambda: _handle_calc_price(settings_manager))
         elif _pressed("combo_key"):
             if settings_manager.settings.logic.dev_mode:
-                _handle_dev_combo(settings_manager)
+                _guarded_reprice("combo_key", lambda: _handle_dev_combo(settings_manager))
             else:
                 logger.debug("One-key reprice pressed while developer mode is off; ignored.")
         elif _pressed("enter_key"):
+            reset_repeat_guard()
             if not settings_manager.settings.logic.enter_after_calcprice:
                 pyautogui.press("enter")
         elif _pressed("stop_key"):
             logger.info("Stop key pressed, stopping listener.")
             return False
+        elif _pressed("show_window_key"):
+            _show_window()
     except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
         logger.exception("Error handling key release event.")
         _emit(HotkeyEvent(kind="error", message="Something went wrong. Details are in poemarcut.log (About tab, Open folder)."))
