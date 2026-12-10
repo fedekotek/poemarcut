@@ -507,6 +507,18 @@ class Controller(QObject):
         self.history.add(entry)
         self.history_changed.emit()
 
+    def times_lowered(self, event: HotkeyEvent) -> int:
+        """Count how many times PoEMarcut has lowered this event's item in the current league.
+
+        Args:
+            event (HotkeyEvent): A "repriced" event (already saved, so it counts itself).
+
+        Returns:
+            int: Number of reprices of the item, 0 if the item name is unknown.
+
+        """
+        return self.history.times_lowered(event.item_name, self.prices.league)
+
     def clear_history(self) -> None:
         """Delete the saved history.
 

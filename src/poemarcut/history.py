@@ -234,6 +234,21 @@ class History:
             self.entries = self.entries[-MAX_ENTRIES:]
             self._rewrite()
 
+    def times_lowered(self, item_name: str | None, league: str | None = None) -> int:
+        """Count the saved reprices of an item (by name), in one league or all of them.
+
+        Args:
+            item_name (str | None): Item name, as F1 copied it.
+            league (str | None): Only count reprices in this league; None for every league.
+
+        Returns:
+            int: Number of reprices, 0 when the name is unknown.
+
+        """
+        if not item_name:
+            return 0
+        return sum(1 for e in self.entries if e.item_name == item_name and (league is None or e.league == league))
+
     def _rewrite(self) -> None:
         """Write all entries to the file again (after dropping old ones).
 

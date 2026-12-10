@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QWidget
 
+from poemarcut.history import STUCK_AFTER
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.fmt import MINUS, short_name
@@ -33,6 +34,21 @@ FADE_MS = 350
 MAX_TEXT_W = 420
 PAD_X = 14
 PAD_Y = 10
+
+
+def lowered_text(times: int) -> str:
+    """Say how many times an item has been lowered, for the reprice pop-up.
+
+    Args:
+        times (int): Reprices of the item, the current one included.
+
+    Returns:
+        str: e.g. "lowered twice", "lowered 3 times", or "" for the first time.
+
+    """
+    if times < 2:  # noqa: PLR2004
+        return ""
+    return "lowered twice" if times == 2 else f"lowered {times} times"  # noqa: PLR2004
 
 
 class Toast(QWidget):
@@ -61,6 +77,7 @@ class Toast(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.icons = icons
         self.event: HotkeyEvent | None = None
+        self.times_lowered = 0
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._fade_out)
@@ -69,17 +86,19 @@ class Toast(QWidget):
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._on_fade_done)
 
-    def show_event(self, event: HotkeyEvent) -> None:
+    def show_event(self, event: HotkeyEvent, times_lowered: int = 0) -> None:
         """Show an event near the mouse cursor.
 
         Args:
             event (HotkeyEvent): What happened.
+            times_lowered (int): For a reprice, how many times PoEMarcut has lowered this item, this one included.
 
         Returns:
             None
 
         """
         self.event = event
+        self.times_lowered = times_lowered
         width, height = self._content_size()
         self.resize(width + 2 * PAD_X + 8, height + 2 * PAD_Y + 10)
         pos = QCursor.pos() + QPoint(18, 22)
@@ -146,11 +165,16 @@ class Toast(QWidget):
             cut = f"{MINUS}{ev.cut_percent:.0f}%" if ev.cut_percent is not None else ""
             if ev.old_currency is None:
                 cut = f"{cut}  \u00b7  currency not copied" if cut else "currency not copied"
-            return [
+            parts = [
                 (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, tnum=True), INK2),
                 (self._amount(ev.new_price, ev.new_currency), ev.new_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
                 (cut, None, font(12.5, tnum=True), INK3),
             ]
+            times = lowered_text(self.times_lowered)
+            if times:
+                # Amber from the 3rd time, like the History tab's "Repriced most" list: it may not be selling.
+                parts.append((times, None, font(12.5, QFont.Weight.Medium if self.times_lowered >= STUCK_AFTER else QFont.Weight.Normal), AMBER if self.times_lowered >= STUCK_AFTER else INK3))
+            return parts
         if ev.kind == "copied":
             return [
                 ("Copied", None, font(13.5), INK2),
