@@ -146,7 +146,7 @@ CATALOG: dict[str, str] = {
     "Dev mode on": "Modo dev activo",
     "Waiting for PoE2": "Esperando PoE2",
     "{key} to pause": "{key} para pausar",
-    "Switch off to pause": "Apágalas aquí",
+    "Switch to pause": "Apágalas aquí",
     # poemarcut/ui/controller.py
     "Couldn't download the update. Opening the release page instead.": "No se pudo descargar la actualización. Se abre la página de descargas.",
     "Couldn't start the update. Opening the release page instead.": "No se pudo iniciar la actualización. Se abre la página de descargas.",

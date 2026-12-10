@@ -601,7 +601,7 @@ SHARED_FIELDS: dict[str, tuple[str, ...]] = {
 }
 SHARED_MARKER = "poemarcut_settings"  # format version key at the top of an exported file
 SHARED_VERSION = 1
-SHARED_HEADER = "# PoEMarcut settings to share. Import them in PoEMarcut: Window, Settings file, Import.\n"
+SHARED_HEADER = "# PoEMarcut settings to share. To load them: General, Share with a friend, Import.\n"
 
 
 class SharedSettingsError(ValueError):

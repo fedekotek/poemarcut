@@ -554,7 +554,7 @@ class Sidebar(QWidget):
             if not self.c.game_running:
                 return tr("Waiting for PoE2"), tr("Hotkeys on")
             stop = self.c.key("stop_key")
-            return tr("Hotkeys on"), tr("{key} to pause", key=stop) if stop else tr("Switch off to pause")
+            return tr("Hotkeys on"), tr("{key} to pause", key=stop) if stop else tr("Switch to pause")
         return tr("Hotkeys paused"), tr("Switch on to use")
 
     def status_dot(self) -> tuple[QColor, bool]:
