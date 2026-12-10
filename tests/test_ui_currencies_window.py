@@ -7,7 +7,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication
 
 from poemarcut import currency, settings
-from poemarcut.ui import pages
+from poemarcut.ui import pages, theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.window import MainWindow
 
@@ -63,13 +63,13 @@ def test_league_panel_comes_before_the_currency_list(window: MainWindow) -> None
 def test_currency_list_has_no_row_numbers(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
     page = currencies_page(window)
     drawn: list[str] = []
-    real_text = pages.theme.text
+    real_text = theme.text
 
     def spy(painter: object, x: float, y: float, text: str, *args: object, **kwargs: object) -> float:
         drawn.append(text)
         return real_text(painter, x, y, text, *args, **kwargs)
 
-    monkeypatch.setattr(pages.theme, "text", spy)
+    monkeypatch.setattr(theme, "text", spy)
     page.list_view.resize(600, page.list_view.height())
     page.list_view.grab()
 
@@ -94,7 +94,7 @@ def test_league_picker_still_saves(window: MainWindow) -> None:
 
 
 def test_window_hints_match_behaviour(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pages.startup, "is_supported", lambda: True)
+    monkeypatch.setattr(pages.general.startup, "is_supported", lambda: True)
     page = pages.WindowPage(window.c)
 
     assert "\u00d7 still quits" in page.rows["minimize_to_tray"].hint.text()
@@ -106,7 +106,7 @@ def test_window_hints_match_behaviour(window: MainWindow, monkeypatch: pytest.Mo
 
 
 def test_start_with_windows_is_off_elsewhere(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pages.startup, "is_supported", lambda: False)
+    monkeypatch.setattr(pages.general.startup, "is_supported", lambda: False)
     page = pages.WindowPage(window.c)
 
     assert not page.autostart.isEnabled()
