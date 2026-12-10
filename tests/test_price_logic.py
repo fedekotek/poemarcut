@@ -44,8 +44,29 @@ def test_parse_int_price_valid() -> None:
 
 
 def test_parse_int_price_invalid() -> None:
-    with pytest.raises(ValueError, match=r"invalid literal|could not convert|invalid price|valid integer"):
+    with pytest.raises(ValueError, match=r"invalid price"):
         item.parse_int_price("abc")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Item Class: Gloves\nRarity: Unique\nValako's Vice\nItem Level: 82\n100% of Fire Damage Converted",
+        "12211045323279905010024203030203045305010085104",  # digits joined from item text (a real bug)
+        "1.5",
+        "4 chaos",
+        "12 34",
+    ],
+)
+def test_parse_int_price_rejects_anything_but_a_price(raw: str) -> None:
+    with pytest.raises(ValueError, match=r"invalid price"):
+        item.parse_int_price(raw)
+
+
+def test_parse_int_price_accepts_grouped_and_padded_prices() -> None:
+    assert item.parse_int_price(" 1 234\n") == 1234
+    assert item.parse_int_price("1\u00a0000") == 1000
+    assert item.parse_int_price("999999999") == 999999999
 
 
 def test_large_price_stays_in_its_currency() -> None:

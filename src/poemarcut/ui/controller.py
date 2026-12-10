@@ -5,19 +5,41 @@ GUI thread through Qt signals.
 """
 
 import logging
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from poemarcut import currency, keyboard, logic, settings, update
 from poemarcut.currency import PriceData
+from poemarcut.history import Entry, History
 from poemarcut.keyboard import HotkeyEvent
+from poemarcut.ui.fmt import clock, fmt_age
 from poemarcut.ui.widgets import IconStore
 
 logger = logging.getLogger(__name__)
 
-RECENT_LIMIT = 6
+RECENT_LIMIT = 8  # rows in the Overview's Recent list
+
+
+def refresh_message(data: PriceData) -> tuple[str, str]:
+    """Describe the result of a Refresh prices click for the snackbar.
+
+    Args:
+        data (PriceData): The prices that loaded.
+
+    Returns:
+        tuple[str, str]: Message and tone ("ok" or "warn").
+
+    """
+    if data.fetch_failed:
+        if data.has_prices:
+            return f"Couldn't reach poe.ninja. Still using prices from {fmt_age(data.age_seconds())}.", "warn"
+        return "Couldn't reach poe.ninja. No prices yet, try again in a minute.", "warn"
+    if not data.has_prices:
+        return f"poe.ninja has no prices for {data.league} yet.", "warn"
+    when = clock(data.fetched_at)
+    return f"Prices updated{' at ' + when if when else ''} \u00b7 {data.league} \u00b7 {len(data.currencies)} currencies", "ok"
 
 
 class Controller(QObject):
@@ -28,7 +50,11 @@ class Controller(QObject):
     hotkeys_changed = pyqtSignal(bool)
     event_received = pyqtSignal(object)  # HotkeyEvent
     update_available = pyqtSignal(str)
+    update_status = pyqtSignal(object)  # update.UpdateResult
+    checking_update_changed = pyqtSignal(bool)
+    notify = pyqtSignal(str, str)  # message, tone ("ok" or "warn") for the snackbar
     refreshing_changed = pyqtSignal(bool)
+    history_changed = pyqtSignal()
 
     _prices_loaded = pyqtSignal(object)
     _leagues_loaded = pyqtSignal(object)
@@ -51,10 +77,14 @@ class Controller(QObject):
         self.icons = IconStore()
         league = settings_manager.settings.currency.active_league
         self.prices: PriceData = PriceData(league=league)
-        self.recent: deque[HotkeyEvent] = deque(maxlen=RECENT_LIMIT)
+        self.history = History()
+        self.history.load()
         self.last_copied: HotkeyEvent | None = None
         self.hotkeys_enabled = False
         self.refreshing = False
+        self._manual_refresh = False
+        self.update_result: update.UpdateResult | None = None
+        self.checking_update = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-net")
         self._prices_loaded.connect(self._on_prices_loaded)
         self._leagues_loaded.connect(self._on_leagues_loaded)
@@ -81,7 +111,7 @@ class Controller(QObject):
         if network:
             self.refresh_prices()
             self.refresh_leagues()
-            self._executor.submit(self._check_update)
+            self.check_update()
         if hotkeys:
             self.set_hotkeys(enabled=True)
 
@@ -111,6 +141,7 @@ class Controller(QObject):
         cur = self.settings_manager.settings.currency
         league, autoupdate = cur.active_league, cur.autoupdate
         self.refreshing = True
+        self._manual_refresh = force
         self.refreshing_changed.emit(True)  # noqa: FBT003
 
         def work() -> None:
@@ -134,10 +165,13 @@ class Controller(QObject):
 
         """
         self.refreshing = False
+        manual, self._manual_refresh = self._manual_refresh, False
         self.refreshing_changed.emit(False)  # noqa: FBT003
         if data.league != self.settings_manager.settings.currency.active_league:
             return  # the league changed while loading
         self._apply_prices(data)
+        if manual:
+            self.notify.emit(*refresh_message(data))
 
     def _apply_prices(self, data: PriceData) -> None:
         """Store prices and tell the pages.
@@ -242,32 +276,44 @@ class Controller(QObject):
             self.settings_manager.update("currency", leagues=merged)
         self.leagues_changed.emit(merged)
 
-    def _check_update(self) -> None:
-        """Check GitHub for a newer release (worker thread).
+    def check_update(self) -> None:
+        """Check GitHub for a newer release in the background.
 
         Returns:
             None
 
         """
-        try:
-            available, version = update.is_github_update_available()
-        except Exception:
-            logger.exception("Update check failed")
+        if self.checking_update:
             return
-        if available and version:
-            self._update_checked.emit(version)
+        self.checking_update = True
+        self.checking_update_changed.emit(True)  # noqa: FBT003
 
-    def _on_update_checked(self, version: str) -> None:
-        """Announce an available update.
+        def work() -> None:
+            try:
+                result = update.check_for_update()
+            except Exception:  # never leave the GUI waiting
+                logger.exception("Update check failed")
+                result = update.UpdateResult(update.FAILED)
+            self._update_checked.emit(result)
+
+        self._executor.submit(work)
+
+    def _on_update_checked(self, result: update.UpdateResult) -> None:
+        """Store and announce an update check's result.
 
         Args:
-            version (str): Newer version.
+            result (update.UpdateResult): What the check found.
 
         Returns:
             None
 
         """
-        self.update_available.emit(version)
+        self.checking_update = False
+        self.update_result = result
+        self.checking_update_changed.emit(False)  # noqa: FBT003
+        self.update_status.emit(result)
+        if result.state == update.AVAILABLE and result.latest:
+            self.update_available.emit(result.latest)
 
     # ----- hotkeys -------------------------------------------------------------------------------
 
@@ -326,9 +372,88 @@ class Controller(QObject):
         if event.kind == "copied":
             self.last_copied = event
         elif event.kind == "repriced":
-            self.recent.appendleft(event)
             self.last_copied = None
+            self._record(event)
         self.event_received.emit(event)
+
+    # ----- history -------------------------------------------------------------------------------
+
+    @property
+    def recent(self) -> list[Entry]:
+        """Return the latest reprices for the Overview, newest first.
+
+        Returns:
+            list[Entry]: Up to `RECENT_LIMIT` entries.
+
+        """
+        return self.history.recent(RECENT_LIMIT)
+
+    def _value(self, price: int | None, currency_id: str | None) -> float | None:
+        """Return a price's value in the primary currency with the shown prices.
+
+        Args:
+            price (int | None): Price.
+            currency_id (str | None): Currency id.
+
+        Returns:
+            float | None: Value, or None if unknown.
+
+        """
+        info = self.prices.currencies.get(currency_id or "")
+        if price is None or info is None:
+            return None
+        return price * info.value
+
+    def _record(self, event: HotkeyEvent) -> None:
+        """Save a reprice to the history.
+
+        Args:
+            event (HotkeyEvent): A "repriced" event.
+
+        Returns:
+            None
+
+        """
+        if event.old_price is None or event.new_price is None:
+            return
+        entry = Entry(
+            at=event.at,
+            item_name=event.item_name,
+            old_price=event.old_price,
+            old_currency=event.old_currency,
+            new_price=event.new_price,
+            new_currency=event.new_currency,
+            cut_percent=event.cut_percent or 0.0,
+            league=self.prices.league,
+            old_value=self._value(event.old_price, event.old_currency),
+            new_value=self._value(event.new_price, event.new_currency),
+        )
+        self.history.add(entry)
+        self.history_changed.emit()
+
+    def clear_history(self) -> None:
+        """Delete the saved history.
+
+        Returns:
+            None
+
+        """
+        self.history.clear()
+        self.history_changed.emit()
+        self.notify.emit("History cleared.", "ok")
+
+    def export_history(self, path: Path) -> None:
+        """Save the history as CSV.
+
+        Args:
+            path (Path): Target file.
+
+        Returns:
+            None
+
+        """
+        self.history.export_csv(path)
+        self.notify.emit(f"Saved {len(self.history.entries)} reprices to {path.name}.", "ok")
 
     # ----- settings ------------------------------------------------------------------------------
 

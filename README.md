@@ -40,8 +40,22 @@ Why this is the rule: in large field studies buyers react to the *leftmost digit
 ### Currencies
 Add any merchant currency (Annulment, Vaal, …) in **Currencies**. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
 
+### History and stats
+Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV.
+
+### About and updates
+**About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
+
 ## GGG TOS Compliance
-Completely [GGG TOS policy compliant](https://www.pathofexile.com/developer/docs#policy) and legal. Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice.
+Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:
+
+> Macros must be invoked manually by the user (automated invocations such as but not limited to: timers, reacting to file changes, or from reading the screen are not allowed).
+>
+> Each macro invocation must have one set function (it cannot cycle between actions).
+>
+> The resulting function may only perform one action that interacts with the game (sending a single chat message or command counts as one action).
+>
+> Reading from the screen or clipboard may only be performed once per manual key press.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
@@ -52,7 +66,7 @@ Download from [Github Releases](https://github.com/cdrg/poemarcut/releases/lates
 Alternatively [run the source from the command line](https://github.com/cdrg/poemarcut#running-from-the-command-line) with python.
 
 ## Settings
-Everything is set in the window and saved to `settings.yaml` in `%APPDATA%\PoEMarcut`, together with the price cache, currency icons and `poemarcut.log` (**Window → Open folder**). A `settings.yaml` from an older version in the folder you start the app from is copied over once, and old PoE1/PoE2 settings are converted.
+Everything is set in the window and saved to `settings.yaml` in `%APPDATA%\PoEMarcut`, together with the price cache, currency icons, `history.jsonl` and `poemarcut.log` (**About → Open folder**). A `settings.yaml` from an older version in the folder you start the app from is copied over once, and old PoE1/PoE2 settings are converted.
 
 ## Credits
 Inspired by the proof-of-concept by [@nickycakes](https://github.com/nickycakes/poe2price)

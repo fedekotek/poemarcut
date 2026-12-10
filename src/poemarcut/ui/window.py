@@ -44,7 +44,9 @@ from PyQt6.QtWidgets import (
 from poemarcut import settings
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
+from poemarcut.ui.about_page import AboutPage
 from poemarcut.ui.controller import Controller
+from poemarcut.ui.history_page import HistoryPage
 from poemarcut.ui.pages import (
     CurrenciesPage,
     HotkeysPage,
@@ -52,6 +54,7 @@ from poemarcut.ui.pages import (
     PricingPage,
     WindowPage,
 )
+from poemarcut.ui.snackbar import Snackbar
 from poemarcut.ui.theme import HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
 from poemarcut.ui.toast import Toast
 from poemarcut.ui.widgets import Toggle, key_label
@@ -64,7 +67,17 @@ TITLE_H = 44
 SIDEBAR_W = 196
 RESIZE_BAND = 8
 MIN_SIZE = QSize(780, 560)
-PAGES = (("overview", "Overview"), ("pricing", "Pricing"), ("currencies", "Currencies"), ("hotkeys", "Hotkeys"), ("window", "Window"))
+PAGES = (
+    ("overview", "Overview"),
+    ("history", "History"),
+    ("pricing", "Pricing"),
+    ("currencies", "Currencies"),
+    ("hotkeys", "Hotkeys"),
+    ("window", "Window"),
+    ("about", "About"),
+)
+SETTINGS_FROM = 2  # first page under the "Settings" label
+ABOUT_INDEX = 6  # set apart at the end of the list
 
 
 def _grain() -> QPixmap:
@@ -166,6 +179,14 @@ def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None
     elif kind == "window":
         p.drawRoundedRect(QRectF(x, y + 1, 14, 12), 2, 2)
         p.drawLine(QPointF(x, y + 4.5), QPointF(x + 14, y + 4.5))
+    elif kind == "history":
+        p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
+        p.drawLine(QPointF(x + 7, y + 3.5), QPointF(x + 7, y + 7))
+        p.drawLine(QPointF(x + 7, y + 7), QPointF(x + 9.5, y + 8.8))
+    elif kind == "about":
+        p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
+        p.drawLine(QPointF(x + 7, y + 6.2), QPointF(x + 7, y + 10))
+        p.drawPoint(QPointF(x + 7, y + 3.8))
 
 
 class TitleBar(QWidget):
@@ -309,6 +330,7 @@ class Sidebar(QWidget):
         self.setFixedWidth(SIDEBAR_W)
         self.setMouseTracking(True)
         self.current = 0
+        self.update_ready = False
         self._hover: int | None = None
         self.toggle = Toggle(checked=controller.hotkeys_enabled)
         self.toggle.setParent(self)
@@ -340,8 +362,10 @@ class Sidebar(QWidget):
         rects = []
         y = 14.0
         for i in range(len(PAGES)):
-            if i == 1:
+            if i == SETTINGS_FROM:
                 y += 30  # "Settings" label
+            elif i == ABOUT_INDEX:
+                y += 10
             rects.append(QRectF(10, y, SIDEBAR_W - 20, self.ITEM_H))
             y += self.ITEM_H + self.ITEM_GAP
         return rects
@@ -369,6 +393,16 @@ class Sidebar(QWidget):
         card = self._card_rect()
         hint = self.toggle.sizeHint()
         self.toggle.setGeometry(int(card.right() - hint.width() - 12), int(card.center().y() - hint.height() / 2), hint.width(), hint.height())
+
+    def set_update_ready(self) -> None:
+        """Put a dot next to About: a newer version is out.
+
+        Returns:
+            None
+
+        """
+        self.update_ready = True
+        self.update()
 
     def set_current(self, index: int) -> None:
         """Highlight a page.
@@ -455,7 +489,7 @@ class Sidebar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rects = self._item_rects()
-        theme.text(p, 22, rects[1].top() - 11, "Settings", font(11.5, QFont.Weight.Medium), INK3)
+        theme.text(p, 22, rects[SETTINGS_FROM].top() - 11, "Settings", font(11.5, QFont.Weight.Medium), INK3)
         for i, ((kind, label), r) in enumerate(zip(PAGES, rects, strict=True)):
             active = i == self.current
             if active:
@@ -464,7 +498,11 @@ class Sidebar(QWidget):
                 theme.rrect(p, r, 8, QColor(255, 255, 255, 7))
             draw_nav_icon(p, kind, r.left() + 11, r.top() + 9, INK if active else INK3)
             weight = QFont.Weight.Medium if active else QFont.Weight.Normal
-            theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
+            lw = theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
+            if kind == "about" and self.update_ready:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(LIVE)
+                p.drawEllipse(QPointF(r.left() + 34 + lw + 8, r.top() + 16), 3, 3)
 
         card = self._card_rect()
         theme.rrect(p, card, 10, QColor(255, 255, 255, 8), HAIR)
@@ -521,15 +559,21 @@ class MainWindow(QWidget):
         self.sidebar = Sidebar(controller)
         body.addWidget(self.sidebar)
         self.stack = QStackedWidget()
+        self.overview = OverviewPage(controller)
+        self.history = HistoryPage(controller)
+        self.about = AboutPage(controller)
         self.pages = [
-            OverviewPage(controller),
+            self.overview,
+            self.history,
             PricingPage(controller),
             CurrenciesPage(controller),
             HotkeysPage(controller),
             WindowPage(controller),
+            self.about,
         ]
         for page in self.pages:
             self.stack.addWidget(page)
+        self.snackbar = Snackbar(self.stack)
         body.addWidget(self.stack, 1)
         outer.addLayout(body, 1)
 
@@ -539,6 +583,9 @@ class MainWindow(QWidget):
         self.title_bar.close_clicked.connect(self.quit)
         self.title_bar.minimize_clicked.connect(self.minimize)
         self.sidebar.page_selected.connect(self.show_page)
+        self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
+        controller.notify.connect(self.snackbar.show_message)
+        controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
         self.sm.settings_changed.connect(self._on_setting)
 
@@ -605,7 +652,7 @@ class MainWindow(QWidget):
             None
 
         """
-        if not self.sm.settings.gui.show_toast or event.kind == "copied":
+        if not self.sm.settings.gui.show_toast:
             return
         self.toast.show_event(event)
 

@@ -1,5 +1,7 @@
 """Text formatting shared by the window and the pop-up."""
 
+from datetime import datetime
+
 from poemarcut.keyboard import currency_name
 
 MINUS = "\u2212"  # typographic minus for cuts, e.g. "\u221210%"
@@ -74,3 +76,37 @@ def fmt_age(seconds: float | None) -> str:
     if seconds < 86400:  # noqa: PLR2004
         return f"{int(seconds // 3600)} h ago"
     return f"{int(seconds // 86400)} d ago"
+
+
+def local_time(ts: float) -> datetime | None:
+    """Convert a Unix time to local time, or None if it's out of range.
+
+    Args:
+        ts (float): Unix time.
+
+    Returns:
+        datetime | None: Local time.
+
+    """
+    try:
+        return datetime.fromtimestamp(ts)  # noqa: DTZ006
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def clock(ts: float) -> str:
+    """Format a Unix time as "14:02" (with the date when it isn't today).
+
+    Args:
+        ts (float): Unix time.
+
+    Returns:
+        str: e.g. "14:02" or "8 Dec 14:02"; "" if out of range.
+
+    """
+    when = local_time(ts)
+    if when is None:
+        return ""
+    if when.date() == datetime.now().date():  # noqa: DTZ005
+        return when.strftime("%H:%M")
+    return f"{when.day} {when.strftime('%b')} {when.strftime('%H:%M')}"

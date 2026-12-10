@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication
 
-from poemarcut import currency, settings
+from poemarcut import currency, settings, update
+from poemarcut.history import History
 from poemarcut.keyboard import HotkeyEvent
-from poemarcut.ui.controller import Controller
+from poemarcut.ui.controller import Controller, refresh_message
 from poemarcut.ui.window import SHADOW, MainWindow
 
 OVERVIEW = {
@@ -76,7 +77,7 @@ def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
 
 
 def test_pricing_page_saves_settings(window: MainWindow) -> None:
-    page = window.pages[1]
+    page = window.pages[2]
     page.discount.setValue(15)
     page.endings.set_value("charm")
     page.endings.changed.emit("charm")
@@ -88,7 +89,7 @@ def test_pricing_page_saves_settings(window: MainWindow) -> None:
 
 
 def test_adding_and_removing_currencies(window: MainWindow) -> None:
-    page = window.pages[2]
+    page = window.pages[3]
     page.add_combo.set_currencies(page._available(), "vaal")
     page._add()
     assert "vaal" in window.sm.settings.currency.currencies
@@ -98,7 +99,7 @@ def test_adding_and_removing_currencies(window: MainWindow) -> None:
 
 
 def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
-    page = window.pages[2]
+    page = window.pages[3]
     page.add_combo.set_currencies(page._available(), "vaal")
     page._update_add_hint()
 
@@ -108,7 +109,7 @@ def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
 
 
 def test_duplicate_hotkey_is_refused(window: MainWindow) -> None:
-    page = window.pages[3]
+    page = window.pages[4]
     page._save(window.sm, "calcprice_key", "f1")
 
     assert window.sm.settings.keys.calcprice_key == "f3"
@@ -152,3 +153,106 @@ def test_geometry_is_saved_without_the_shadow_margin(window: MainWindow) -> None
     gui = window.sm.settings.gui
     assert (gui.position.x, gui.position.y) == (100 + SHADOW, 80 + SHADOW)
     assert (gui.size.width, gui.size.height) == (900, 700)
+
+
+def test_reprices_are_saved_and_listed_in_history(window: MainWindow) -> None:
+    c = window.c
+    c._on_event(HotkeyEvent("repriced", "", "Hate Corona", 1, "chaos", 94, "exalted", 10.3))
+    c._on_event(HotkeyEvent("repriced", "", "Bone Ring", 5, "exalted", 4, "exalted", 20.0))
+    page = window.history
+
+    assert page.list.shown == 2
+    assert page.count.text() == "2 reprices"
+    assert window.overview.stats.tiles()[0].value == "2"
+
+    page.search.setText("bone")
+    assert page.list.shown == 1
+    assert page.count.text() == "1 of 2"
+
+    page.search.setText("exalted 94")
+    assert page.list.shown == 1
+
+    saved = History()
+    saved.load()
+    assert [e.item_name for e in saved.entries] == ["Hate Corona", "Bone Ring"]
+
+
+def test_view_all_opens_the_history_page(window: MainWindow) -> None:
+    window.overview.recent.view_all.emit()
+
+    assert window.stack.currentWidget() is window.history
+    assert window.sidebar.current == window.pages.index(window.history)
+
+
+def test_clear_history_needs_two_clicks(window: MainWindow) -> None:
+    c = window.c
+    c._on_event(HotkeyEvent("repriced", "", "Hate Corona", 1, "chaos", 94, "exalted", 10.3))
+    page = window.history
+
+    page.clear_button.click()
+    assert c.history.entries
+    assert "again" in page.clear_button.text()
+
+    page.clear_button.click()
+    assert not c.history.entries
+    assert page.clear_button.text() == "Clear history"
+    assert not window.snackbar.isHidden()
+    assert window.snackbar.message == "History cleared."
+
+
+def test_refresh_button_result_shows_in_a_snackbar(window: MainWindow) -> None:
+    c = window.c
+    c._manual_refresh = True
+    c._on_prices_loaded(c.prices)
+
+    assert not window.snackbar.isHidden()
+    assert window.snackbar.message.startswith("Prices updated")
+    assert "4 currencies" in window.snackbar.message
+
+
+def test_automatic_refresh_stays_quiet(window: MainWindow) -> None:
+    window.c._on_prices_loaded(window.c.prices)
+
+    assert window.snackbar.isHidden()
+
+
+def test_refresh_message_explains_failures() -> None:
+    msg, tone = refresh_message(currency.PriceData(league="Standard", fetch_failed=True))
+    assert tone == "warn"
+    assert "Couldn't reach poe.ninja" in msg
+
+
+def test_overview_shows_when_prices_were_updated(window: MainWindow) -> None:
+    label = window.overview.updated
+    assert label.text().startswith("Updated")
+
+    window.c.refreshing = True
+    assert label.text() == "Updating…"
+
+
+def test_about_page_shows_the_update_check(window: MainWindow) -> None:
+    c = window.c
+    about = window.about
+
+    c._on_update_checked(update.UpdateResult(update.AVAILABLE, "v9.9.9"))
+    assert about.download_button.isVisibleTo(about)
+    assert "9.9.9 is out" in about.version_row.hint.text()
+    assert window.sidebar.update_ready
+
+    c._on_update_checked(update.UpdateResult(update.LATEST, "v0.0.1"))
+    assert not about.download_button.isVisibleTo(about)
+    assert "latest version" in about.version_row.hint.text()
+
+    c._on_update_checked(update.UpdateResult(update.NO_RELEASES))
+    assert "No releases" in about.version_row.hint.text()
+
+    c._on_update_checked(update.UpdateResult(update.FAILED))
+    assert "Couldn't reach GitHub" in about.version_row.hint.text()
+
+
+def test_about_page_quotes_ggg_word_for_word(window: MainWindow) -> None:
+    quotes = [q.quote.text() for q in window.about.quotes]
+
+    assert any("may only perform one action that interacts with the game" in q for q in quotes)
+    assert any("Reading from the screen or clipboard may only be performed once per manual key press." in q for q in quotes)
+    assert window.about.notice.text() == "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."

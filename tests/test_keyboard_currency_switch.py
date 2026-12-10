@@ -213,3 +213,37 @@ def test_charm_endings_setting_reaches_f3(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert game.pasted == ["89"]
     assert game.arrows == []
+
+
+def test_f3_without_price_dialog_pastes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: with the dialog closed, ctrl+c copied the item and its digits became a huge price."""
+    game = FakeGame(monkeypatch, item_text=_item("4 chaos"), dialog_price="1")  # dialog never opened
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == []
+    assert [e.kind for e in game.events] == ["warning"]
+    assert "price dialog" in game.events[0].message
+
+
+def test_f1_with_price_dialog_open_explains_the_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("276 divine"), dialog_price="276")
+    game.dialog_open = True
+
+    keyboard.on_release(key=Key.f1)
+
+    assert keyboard._last_price is None
+    assert "price box" in game.events[0].message
+
+
+def test_unknown_currency_reprice_event_has_no_question_marks(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text="", dialog_price="4")
+    game.dialog_open = True
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["3"]
+    event = game.events[-1]
+    assert event.kind == "repriced"
+    assert event.old_currency is None
+    assert "?" not in event.message

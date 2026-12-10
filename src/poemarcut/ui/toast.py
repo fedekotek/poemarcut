@@ -28,7 +28,11 @@ from poemarcut.ui.theme import AMBER, DANGER, INK, INK2, INK3, font
 from poemarcut.ui.widgets import IconStore, draw_orb
 
 SHOW_MS = 2400
+SHOW_MS_MESSAGE = 4500  # warnings need time to read
 FADE_MS = 350
+MAX_TEXT_W = 420
+PAD_X = 14
+PAD_Y = 10
 
 
 class Toast(QWidget):
@@ -76,7 +80,8 @@ class Toast(QWidget):
 
         """
         self.event = event
-        self.resize(self._content_width() + 28, 54)
+        width, height = self._content_size()
+        self.resize(width + 2 * PAD_X + 8, height + 2 * PAD_Y + 10)
         pos = QCursor.pos() + QPoint(18, 22)
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen is not None:
@@ -89,7 +94,7 @@ class Toast(QWidget):
         self.show()
         self.raise_()
         self.update()
-        self._hide_timer.start(SHOW_MS)
+        self._hide_timer.start(SHOW_MS if event.kind in {"repriced", "copied"} else SHOW_MS_MESSAGE)
 
     def _fade_out(self) -> None:
         """Start fading out.
@@ -112,39 +117,71 @@ class Toast(QWidget):
         if self.windowOpacity() <= 0.01:  # noqa: PLR2004
             self.hide()
 
-    def _lines(self) -> tuple[str, str]:
-        """Return the main text and the detail text.
+    @staticmethod
+    def _amount(price: int | None, currency_id: str | None) -> str:
+        """Format a price with its currency, or just the number when the currency is unknown.
+
+        Args:
+            price (int | None): Price.
+            currency_id (str | None): Currency id.
 
         Returns:
-            tuple[str, str]: (main, detail).
+            str: e.g. "9 Vaal" or "3".
+
+        """
+        return f"{price} {short_name(currency_id)}" if currency_id else f"{price}"
+
+    def _parts(self) -> list[tuple[str, str | None, QFont, QColor]]:
+        """Return the pieces of a one-line event: (text, currency icon, font, colour).
+
+        Returns:
+            list[tuple[str, str | None, QFont, QColor]]: Pieces, drawn left to right with an arrow
+            between the first two for reprices.
 
         """
         ev = self.event
         if ev is None:
-            return "", ""
+            return []
         if ev.kind == "repriced":
-            main = f"{ev.old_price} {short_name(ev.old_currency)}   →   {ev.new_price} {short_name(ev.new_currency)}"
-            detail = f"{MINUS}{ev.cut_percent:.0f}%" if ev.cut_percent is not None else ""
-            return main, detail
-        return ev.message, ""
+            cut = f"{MINUS}{ev.cut_percent:.0f}%" if ev.cut_percent is not None else ""
+            if ev.old_currency is None:
+                cut = f"{cut}  \u00b7  currency not copied" if cut else "currency not copied"
+            return [
+                (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, tnum=True), INK2),
+                (self._amount(ev.new_price, ev.new_currency), ev.new_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
+                (cut, None, font(12.5, tnum=True), INK3),
+            ]
+        if ev.kind == "copied":
+            return [
+                ("Copied", None, font(13.5), INK2),
+                (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
+                (ev.item_name or "", None, font(12.5), INK3),
+            ]
+        return []
 
-    def _content_width(self) -> int:
+    def _content_size(self) -> tuple[int, int]:
         """Measure the content.
 
         Returns:
-            int: Width in pixels.
+            tuple[int, int]: Width and height in pixels.
 
         """
-        main, detail = self._lines()
-        f = font(13.5, QFont.Weight.Medium, tnum=True) if self.event is not None and self.event.kind == "repriced" else font(13, QFont.Weight.Medium)
-        w = QFontMetricsF(f).horizontalAdvance(main)
-        if detail:
-            w += 10 + QFontMetricsF(font(12.5, tnum=True)).horizontalAdvance(detail)
-        if self.event is not None and self.event.kind == "repriced":
-            w += 2 * 24  # two currency icons
-        else:
-            w += 18  # status dot
-        return int(min(w, 520))
+        ev = self.event
+        if ev is None:
+            return 0, 0
+        parts = self._parts()
+        if parts:
+            w = 0.0
+            for i, (text, icon, f, _c) in enumerate(parts):
+                if not text:
+                    continue
+                w += QFontMetricsF(f).horizontalAdvance(text) + (22 if icon else 0) + (10 if i else 0)
+                if ev.kind == "repriced" and i == 0:
+                    w += 24  # arrow
+            return int(min(w + 4, MAX_TEXT_W + 40)), 26
+        f = font(13, QFont.Weight.Medium)
+        rect = QFontMetricsF(f).boundingRect(QRectF(0, 0, MAX_TEXT_W, 1000), int(Qt.TextFlag.TextWordWrap), ev.message)
+        return int(rect.width()) + 18, max(26, int(rect.height()) + 4)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the pop-up.
@@ -165,30 +202,35 @@ class Toast(QWidget):
         for i in range(4, 0, -1):
             theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, QColor(0, 0, 0, 18))
         theme.rrect(p, r, 12, QColor(17, 17, 19, 245), QColor(255, 255, 255, 28))
-        main, detail = self._lines()
         cy = r.center().y()
-        x = r.left() + 14
-        if ev.kind == "repriced":
-            draw_orb(p, self.icons, ev.old_currency or "", x + 8, cy, 18)
-            x += 22
-            x += theme.text(p, x, cy + 5, f"{ev.old_price} {short_name(ev.old_currency)}", font(13.5, tnum=True), INK2)
-            x += 10
-            p.setPen(QPen(QColor(255, 255, 255, 70), 1.3, cap=Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(x, cy), QPointF(x + 14, cy))
-            p.drawLine(QPointF(x + 10, cy - 3.5), QPointF(x + 14, cy))
-            p.drawLine(QPointF(x + 10, cy + 3.5), QPointF(x + 14, cy))
-            x += 24
-            draw_orb(p, self.icons, ev.new_currency or "", x + 8, cy, 18)
-            x += 22
-            x += theme.text(p, x, cy + 5, f"{ev.new_price} {short_name(ev.new_currency)}", font(13.5, QFont.Weight.Medium, tnum=True), INK)
-            if detail:
-                theme.text(p, x + 10, cy + 4.5, detail, font(12.5, tnum=True), INK3)
+        x = r.left() + PAD_X
+        parts = self._parts()
+        if parts:
+            right = r.right() - PAD_X
+            for i, (text, icon, f, color) in enumerate(parts):
+                if not text:
+                    continue
+                if i:
+                    x += 10
+                if icon:
+                    draw_orb(p, self.icons, icon, x + 8, cy, 18)
+                    x += 22
+                shown = QFontMetricsF(f).elidedText(text, Qt.TextElideMode.ElideRight, max(0.0, right - x))
+                x += theme.text(p, x, cy + 5, shown, f, color)
+                if ev.kind == "repriced" and i == 0:
+                    x += 10
+                    p.setPen(QPen(QColor(255, 255, 255, 70), 1.3, cap=Qt.PenCapStyle.RoundCap))
+                    p.drawLine(QPointF(x, cy), QPointF(x + 14, cy))
+                    p.drawLine(QPointF(x + 10, cy - 3.5), QPointF(x + 14, cy))
+                    p.drawLine(QPointF(x + 10, cy + 3.5), QPointF(x + 14, cy))
+                    x += 14
         else:
             color = DANGER if ev.kind == "error" else AMBER if ev.kind == "warning" else INK2
+            text_rect = QRectF(x + 16, r.top() + PAD_Y, r.width() - 2 * PAD_X - 16, r.height() - 2 * PAD_Y)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(color)
-            p.drawEllipse(QPointF(x + 4, cy), 3.5, 3.5)
-            f = font(13, QFont.Weight.Medium)
-            text = QFontMetricsF(f).elidedText(main, Qt.TextElideMode.ElideRight, r.width() - 40)
-            theme.text(p, x + 16, cy + 5, text, f, INK)
+            p.drawEllipse(QPointF(x + 4, text_rect.top() + 10), 3.5, 3.5)
+            p.setFont(font(13, QFont.Weight.Medium))
+            p.setPen(INK)
+            p.drawText(text_rect, int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), ev.message)
         p.end()

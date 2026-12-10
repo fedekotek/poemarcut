@@ -4,11 +4,11 @@ import logging
 import time
 from collections.abc import Callable
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QUrl
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
-    QDesktopServices,
     QFont,
+    QFontMetricsF,
     QMouseEvent,
     QPainter,
     QPainterPath,
@@ -24,12 +24,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import __version__, keyboard, paths, startup, update
+from poemarcut import keyboard, startup
+from poemarcut.history import Entry
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
-from poemarcut.ui.controller import Controller
-from poemarcut.ui.fmt import MINUS, fmt_age, fmt_amount, short_name
-from poemarcut.ui.theme import AMBER, DANGER, INK, INK2, INK3, font, hline
+from poemarcut.ui.controller import RECENT_LIMIT, Controller
+from poemarcut.ui.fmt import MINUS, clock, fmt_age, fmt_amount, short_name
+from poemarcut.ui.stats import StatsRow, draw_reprice, draw_right_meta, overview_tiles
+from poemarcut.ui.theme import AMBER, DANGER, INK, INK2, INK3, LIVE, font, hline
 from poemarcut.ui.widgets import (
     ChevronCombo,
     CurrencyCombo,
@@ -39,13 +41,14 @@ from poemarcut.ui.widgets import (
     Segmented,
     Toggle,
     button,
-    draw_keycap,
     draw_orb,
     merchant_currency_ids,
     spin_box,
 )
 
 logger = logging.getLogger(__name__)
+
+RECENT_ROWS = RECENT_LIMIT  # rows in the Overview's Recent list
 
 class Page(QScrollArea):
     """A scrollable page with a title, a subtitle, an optional header control and panels."""
@@ -163,6 +166,10 @@ class LadderView(QWidget):
         ladder = self.c.ladder()
         highlight = self.c.last_copied.old_currency if self.c.last_copied else None
         prices = self.c.prices
+        previews = {cid: self.c.preview(1, cid) for cid in ladder if cid in prices.currencies}
+        num_font = font(13.5, QFont.Weight.Medium, tnum=True)
+        p.setFont(num_font)
+        num_w = max((p.fontMetrics().horizontalAdvance(str(rp.price)) for rp in previews.values() if rp is not None), default=0)
         for i, cid in enumerate(ladder):
             ry = i * self.ROW_H
             cy = ry + self.ROW_H / 2
@@ -180,7 +187,7 @@ class LadderView(QWidget):
             if cid not in prices.currencies:
                 theme.text(p, w - 18, cy + 4.5, "No price", font(12.5), INK3, "r")
                 continue
-            rp = self.c.preview(1, cid)
+            rp = previews.get(cid)
             if rp is None or rp.currency is None:
                 theme.text(p, w - 18, cy + 4.5, "Nothing lower", font(12.5), INK3, "r")
                 continue
@@ -189,8 +196,8 @@ class LadderView(QWidget):
             theme.text(p, unit_l, cy + 5, short_name(rp.currency), font(13), INK2)
             draw_orb(p, self.c.icons, rp.currency, unit_l - 12, cy, 18)
             num_r = unit_l - 25
-            theme.text(p, num_r, cy + 5, str(rp.price), font(13.5, QFont.Weight.Medium, tnum=True), INK, "r")
-            ax = num_r - 44
+            theme.text(p, num_r, cy + 5, str(rp.price), num_font, INK, "r")
+            ax = num_r - num_w - 26  # one arrow column, clear of the widest number
             p.setPen(QPen(QColor(255, 255, 255, 45), 1.2, cap=Qt.PenCapStyle.RoundCap))
             p.drawLine(QPointF(ax, cy), QPointF(ax + 13, cy))
             p.drawLine(QPointF(ax + 9, cy - 3.5), QPointF(ax + 13, cy))
@@ -204,6 +211,8 @@ class RecentView(QWidget):
     """The last copied item and recent reprices."""
 
     ROW_H = 30
+    HEAD_H = 40
+    view_all = pyqtSignal()
 
     def __init__(self, controller: Controller) -> None:
         """Create the view.
@@ -218,21 +227,25 @@ class RecentView(QWidget):
         super().__init__()
         self.c = controller
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMouseTracking(True)
+        self._link = QRectF()
+        self._hover_link = False
         controller.event_received.connect(lambda _e: self._relayout())
+        controller.history_changed.connect(self._relayout)
         controller.icons.icon_ready.connect(lambda _id: self.update())
         self._relayout()
 
-    def _lines(self) -> list[HotkeyEvent]:
-        """Return the events to show: a pending copy first, then reprices.
+    def _lines(self) -> list[HotkeyEvent | Entry]:
+        """Return what to show: a pending copy first, then the latest reprices.
 
         Returns:
-            list[HotkeyEvent]: Events.
+            list[HotkeyEvent | Entry]: Rows.
 
         """
-        lines = list(self.c.recent)[:4]
+        lines: list[HotkeyEvent | Entry] = list(self.c.recent)
         if self.c.last_copied is not None:
-            lines = [self.c.last_copied, *lines[:3]]
-        return lines
+            lines = [self.c.last_copied, *lines[: RECENT_ROWS - 1]]
+        return lines[:RECENT_ROWS]
 
     def _relayout(self) -> None:
         """Resize to the number of lines and repaint.
@@ -241,8 +254,54 @@ class RecentView(QWidget):
             None
 
         """
-        self.setFixedHeight(40 + max(1, len(self._lines())) * self.ROW_H + 8)
+        self.setFixedHeight(self.HEAD_H + max(1, len(self._lines())) * self.ROW_H + 8)
         self.update()
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Show a hand over the "View all" link.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        hover = self._link.contains(event.position())
+        if hover != self._hover_link:
+            self._hover_link = hover
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hover else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, _event: object) -> None:  # noqa: N802
+        """Clear the link hover.
+
+        Args:
+            _event (object): Leave event.
+
+        Returns:
+            None
+
+        """
+        if self._hover_link:
+            self._hover_link = False
+            self.unsetCursor()
+            self.update()
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Open the History page from the link.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None and event.button() == Qt.MouseButton.LeftButton and self._link.contains(event.position()):
+            self.view_all.emit()
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the list.
@@ -259,47 +318,113 @@ class RecentView(QWidget):
         w = self.width()
         theme.panel(p, QRectF(self.rect()))
         theme.text(p, 16, 25, "Recent", font(13, QFont.Weight.Medium), INK)
-        x = w - 16
-        for key in reversed(("F1", "F2", "F3")):
-            f = font(11, QFont.Weight.Medium, track=0)
-            p.setFont(f)
-            kw = max(26.0, p.fontMetrics().horizontalAdvance(key) + 14.0)
-            x -= kw
-            draw_keycap(p, x, 9, key)
-            x -= 6
-        hline(p, 16, w, 40)
+        label = "View all history"
+        f = font(12, QFont.Weight.Medium)
+        lw = theme.text(p, w - 16, 25, label, f, INK if self._hover_link else INK2, "r")
+        self._link = QRectF(w - 16 - lw - 6, 8, lw + 12, 26)
+        hline(p, 16, w, self.HEAD_H)
         lines = self._lines()
         if not lines:
             theme.text(
-                p, 16, 40 + self.ROW_H / 2 + 5, "Hover an item in your shop and press F1, F2, F3. Reprices show up here.", font(12.5), INK3
+                p, 16, self.HEAD_H + self.ROW_H / 2 + 5, "Hover an item in your shop and press F1, F2, F3. Reprices show up here.", font(12.5), INK3
             )
         now = time.time()
         for i, ev in enumerate(lines):
-            cy = 40 + i * self.ROW_H + self.ROW_H / 2 + 4
-            stamp = ev.at
-            if ev.kind == "copied":
-                draw_orb(p, self.c.icons, ev.old_currency or "", 24, cy, 16)
-                tw = theme.text(p, 38, cy + 4.5, f"{ev.old_price} {short_name(ev.old_currency)}", font(12.5, QFont.Weight.Medium, tnum=True), INK)
-                theme.text(p, 38 + tw + 8, cy + 4.5, "copied, waiting for F3", font(12.5), INK3)
-            else:
-                draw_orb(p, self.c.icons, ev.old_currency or "", 24, cy, 16)
-                tw = theme.text(p, 38, cy + 4.5, f"{ev.old_price} {short_name(ev.old_currency)}", font(12.5, tnum=True), INK2)
-                p.setPen(QPen(QColor(255, 255, 255, 45), 1.2, cap=Qt.PenCapStyle.RoundCap))
-                ax = 38 + tw + 8
-                p.drawLine(QPointF(ax, cy), QPointF(ax + 10, cy))
-                p.drawLine(QPointF(ax + 7, cy - 3), QPointF(ax + 10, cy))
-                p.drawLine(QPointF(ax + 7, cy + 3), QPointF(ax + 10, cy))
-                draw_orb(p, self.c.icons, ev.new_currency or "", ax + 26, cy, 16)
-                nw = theme.text(
-                    p, ax + 38, cy + 4.5, f"{ev.new_price} {short_name(ev.new_currency)}", font(12.5, QFont.Weight.Medium, tnum=True), INK
-                )
-                if ev.cut_percent is not None:
-                    theme.text(p, ax + 38 + nw + 8, cy + 4.5, f"{MINUS}{ev.cut_percent:.0f}%", font(12, tnum=True), INK3)
-            if ev.item_name:
-                name = p.fontMetrics().elidedText(ev.item_name, Qt.TextElideMode.ElideRight, 190)
-                theme.text(p, w - 80, cy + 4.5, name, font(12), INK3, "r")
-            if stamp:
-                theme.text(p, w - 16, cy + 4.5, fmt_age(now - stamp), font(12, tnum=True), INK3, "r")
+            cy = self.HEAD_H + i * self.ROW_H + self.ROW_H / 2 + 4
+            when = fmt_age(now - ev.at) if ev.at else ""
+            left = draw_right_meta(p, w - 16, cy, ev.item_name, when, name_w=min(220.0, w * 0.3))
+            draw_reprice(p, self.c.icons, 16, cy, left, ev)
+        p.end()
+
+
+class UpdatedLabel(QWidget):
+    """A dot and "Updated 14:02" beside the Refresh button: green when fresh, amber when old or failed."""
+
+    def __init__(self, controller: Controller) -> None:
+        """Create the label.
+
+        Args:
+            controller (Controller): App state.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        self.c = controller
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        controller.prices_changed.connect(self.refresh)
+        controller.refreshing_changed.connect(lambda _b: self.refresh())
+        self._clock = QTimer(self)  # keeps the tooltip's age current; display only
+        self._clock.setInterval(60_000)
+        self._clock.timeout.connect(self.refresh)
+        self._clock.start()
+        self.refresh()
+
+    def text(self) -> str:
+        """Return the label text.
+
+        Returns:
+            str: e.g. "Updated 14:02".
+
+        """
+        if self.c.refreshing:
+            return "Updating…"
+        prices = self.c.prices
+        if not prices.fetched_at:
+            return "Not updated yet"
+        when = clock(prices.fetched_at)
+        return f"Updated {when}" if when else "Updated"
+
+    def tone(self) -> QColor:
+        """Return the dot colour.
+
+        Returns:
+            QColor: Green when fresh, amber when old or the last download failed, grey while loading.
+
+        """
+        prices = self.c.prices
+        if self.c.refreshing:
+            return INK3
+        if not prices.has_prices or prices.fetch_failed or prices.is_old():
+            return AMBER
+        return LIVE
+
+    def refresh(self) -> None:
+        """Resize and repaint, and update the tooltip.
+
+        Returns:
+            None
+
+        """
+        prices = self.c.prices
+        age = prices.age_seconds()
+        tip = f"poe.ninja prices for {prices.league}, downloaded {fmt_age(age)}." if age is not None and prices.fetched_at else "No prices downloaded yet."
+        if prices.fetch_failed:
+            tip += " The last download failed."
+        self.setToolTip(tip)
+        p_font = font(12, tnum=True)
+        self.setFixedWidth(int(QFontMetricsF(p_font).horizontalAdvance(self.text()) + 18))
+        self.update()
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the dot and text.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.tone())
+        cy = self.height() / 2
+        p.drawEllipse(QPointF(4, cy), 3, 3)
+        theme.text(p, 14, cy + 4, self.text(), font(12, tnum=True), INK3)
         p.end()
 
 
@@ -320,7 +445,11 @@ class OverviewPage(Page):
         self.c = controller
         self.refresh_button = button("Refresh prices", on_click=lambda: controller.refresh_prices(force=True))
         self.refresh_button.setToolTip("Download the latest prices from poe.ninja")
+        self.updated = UpdatedLabel(controller)
+        self.header.addWidget(self.updated, 0, Qt.AlignmentFlag.AlignTop)
         self.header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignTop)
+        self.stats = self.add(StatsRow(lambda: overview_tiles(controller.history.stats(), controller.history.session_start)))
+        controller.history_changed.connect(self.stats.update)
         self.ladder = self.add(LadderView(controller))
 
         tester = Panel()
@@ -378,7 +507,7 @@ class OverviewPage(Page):
             self.subtitle.setText(f"{reason} these {league} prices are from {fmt_age(age)}.")
             self.subtitle.set_color(AMBER)
         else:
-            self.subtitle.setText(f"What F3 turns a price of 1 into, with {league} prices from {fmt_age(age)}.")
+            self.subtitle.setText(f"What F3 turns a price of 1 into, at {league} prices.")
             self.subtitle.set_color(INK3)
         selected = self.try_currency.current_currency()
         ladder = self.c.ladder()
@@ -958,15 +1087,6 @@ class WindowPage(Page):
         behaviour.add_row("Start with Windows", auto_hint, self.autostart)
         behaviour.add_row("Pop-up after reprice", "Show the new price near the cursor for a moment.", self.toast)
         self.add(behaviour)
-
-        about = Panel()
-        self.version_row = about.add_row("Version", f"PoEMarcut {__version__}", None)
-        self.update_button = button("Download update", primary=True, on_click=self._open_release)
-        self.update_button.setVisible(False)
-        self.version_row.layout().addWidget(self.update_button)  # type: ignore[union-attr]
-        folder = button("Open folder", on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.app_dir()))))
-        about.add_row("Settings and log", str(paths.app_dir()), folder)
-        self.add(about)
         self.finish()
 
         def save(**changes: object) -> None:
@@ -977,7 +1097,6 @@ class WindowPage(Page):
         self.start_min.toggled.connect(lambda v: save(start_minimized=v))
         self.toast.toggled.connect(lambda v: save(show_toast=v))
         self.autostart.toggled.connect(self._on_autostart)
-        controller.update_available.connect(self._on_update)
         self._sm = sm
 
     def _on_autostart(self, enabled: bool) -> None:  # noqa: FBT001
@@ -994,29 +1113,6 @@ class WindowPage(Page):
             self._sm.update("gui", start_with_windows=enabled)
         else:
             self.autostart.set_checked_quietly(not enabled)
-
-    def _on_update(self, version: str) -> None:
-        """Show that a newer version is available.
-
-        Args:
-            version (str): Newer version.
-
-        Returns:
-            None
-
-        """
-        self.version_row.hint.setText(f"PoEMarcut {__version__}. Version {version} is available.")
-        self.update_button.setVisible(True)
-
-    @staticmethod
-    def _open_release() -> None:
-        """Open the latest release page.
-
-        Returns:
-            None
-
-        """
-        QDesktopServices.openUrl(QUrl(update.GITHUB_RELEASE_URL))
 
 
 __all__ = [

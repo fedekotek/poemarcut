@@ -13,7 +13,10 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   (IconStore for poe.ninja currency icons, Panel/SettingRow, Toggle, Segmented, CurrencyCombo,
   HotkeyField), `controller.py` (app state: prices, leagues, hotkeys, recent events; network on a worker
   thread, results back via signals), `pages.py` (Overview, Pricing, Currencies, Hotkeys, Window),
-  `window.py` (MainWindow, sidebar, title bar, tray), `toast.py` (pop-up after F3), `fmt.py`.
+  `window.py` (MainWindow, sidebar, title bar, tray), `toast.py` (pop-up after F1/F3), `snackbar.py` (in-window
+  message, e.g. refresh result), `stats.py` (stat tiles, reprice row painting), `history_page.py`,
+  `about_page.py` (update check, links, GGG policy quotes; keep the quotes verbatim), `fmt.py`.
+- `src/poemarcut/history.py` — every F3 reprice appended to `history.jsonl` (`History`, `Entry`, `Stats`).
 - `src/poemarcut/keyboard.py` — pynput listener; `on_release` dispatches hotkeys on a worker thread:
   F1 copy item (ctrl+c → parse price/currency), F2 right-click (open price dialog), F3 calc + paste new
   price (+ optional enter), F4 enter, F6 stop. Gated by `focus.is_poe_game_window()`. Reports what
@@ -34,7 +37,8 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
 - `src/poemarcut/startup.py` — start with Windows (HKCU Run key).
 - `src/poemarcut/constants.py` — PoE2 merchant-tab currency ids/names in dropdown order, PoE exe names.
 - `src/poemarcut/focus.py` — Win32 foreground-process check (always True off Windows).
-- `src/poemarcut/update.py` — GitHub release check against this fork (`fedekotek/poemarcut`).
+- `src/poemarcut/update.py` — GitHub release check against this fork (`fedekotek/poemarcut`): `check_for_update()`
+  returns latest / available / no releases / failed. It only sees published releases (push a `v*` tag).
 - `src/pyinstaller.py` — `poetry run build`: runs tests (skip with `POEMARCUT_SKIP_TESTS=1`), then
   builds `dist/poemarcut.exe` + zip.
 
