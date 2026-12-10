@@ -4,17 +4,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
+    QHelpEvent,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
 )
-from PyQt6.QtWidgets import QSizePolicy, QWidget
+from PyQt6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 from poemarcut.history import Entry, Stats
 from poemarcut.keyboard import HotkeyEvent
@@ -83,18 +85,16 @@ class Tile:
     Attributes:
         label: What the number is (sentence case).
         value: The number, formatted.
-        sub: A short line under the number.
+        info: What the number covers, shown in a tooltip from the info icon next to the label.
         spark: Optional counts for a small bar sparkline (oldest first, the last bar highlighted).
-        sub_short: Shorter line used when `sub` doesn't fit the tile.
         unit: Unit drawn small after the number, e.g. "Divine".
 
     """
 
     label: str
     value: str
-    sub: str = ""
+    info: str = ""
     spark: tuple[int, ...] = ()
-    sub_short: str = ""
     unit: str = ""
 
 
@@ -114,16 +114,16 @@ def overview_tiles(stats: Stats, session_start: float) -> list[Tile]:
     first = f"{first_at.day} {first_at.strftime('%b')}" if first_at else ""
     avg = f"{MINUS}{stats.avg_cut:.0f}%" if stats.avg_cut is not None else "\u2013"
     if stats.avg_scope == "session":
-        avg_sub, avg_short = f"this session \u00b7 {stats.switched} of {stats.session} switched currency", "this session"
+        avg_info = f"Average real value cut this session. {stats.switched} of {stats.session} switched to a cheaper currency."
     elif stats.avg_scope == "all":
-        avg_sub, avg_short = "all time", ""
+        avg_info = "Average real value cut over all your reprices (none yet this session)."
     else:
-        avg_sub, avg_short = "no reprices yet", ""
+        avg_info = "Average real value cut. Shows up after your first reprice."
     return [
-        Tile("This session", compact(stats.session), f"app opened {since}" if since else "since the app opened", sub_short=f"since {since}" if since else ""),
-        Tile("Today", compact(stats.today), "vs. the last 14 days", stats.per_day),
-        Tile("All time", compact(stats.all_time), f"since {first}" if first else "nothing yet"),
-        Tile("Average cut", avg, avg_sub, sub_short=avg_short),
+        Tile("This session", compact(stats.session), f"Reprices since you opened the app at {since}." if since else "Reprices since you opened the app."),
+        Tile("Today", compact(stats.today), "Reprices today. The bars show the last 14 days, today on the right.", stats.per_day),
+        Tile("All time", compact(stats.all_time), f"Every reprice saved since {first}." if first else "Every reprice saved on this PC."),
+        Tile("Average cut", avg, avg_info),
     ]
 
 
@@ -139,28 +139,13 @@ def history_tiles(stats: Stats, session_start: float) -> list[Tile]:
 
     """
     tiles = overview_tiles(stats, session_start)
-    tiles[3] = Tile("Given up today", fmt_divines(stats.value_cut_today), "value cut, at that time's prices", sub_short="at that time's prices", unit=VALUE_UNIT_NAME)
+    tiles[3] = Tile(
+        "Given up today",
+        fmt_divines(stats.value_cut_today),
+        f"Value taken off your prices today, in {VALUE_UNIT_NAME} at the prices of the moment.",
+        unit=VALUE_UNIT_NAME,
+    )
     return tiles
-
-
-def fit_text(text: str, short: str, width: float, size: float = 11.5) -> str:
-    """Return `text` if it fits `width`, else `short` if that fits, else the best of them elided.
-
-    Args:
-        text (str): Preferred text.
-        short (str): Shorter fallback ("" for none).
-        width (float): Available width.
-        size (float): Font size.
-
-    Returns:
-        str: Text to draw.
-
-    """
-    fm = QFontMetricsF(font(size))
-    for candidate in (text, short):
-        if candidate and fm.horizontalAdvance(candidate) <= width:
-            return candidate
-    return fm.elidedText(short or text, Qt.TextElideMode.ElideRight, width)
 
 
 def _ink_x(left: float, text: str, f: QFont) -> float:
@@ -185,15 +170,43 @@ def _ink_x(left: float, text: str, f: QFont) -> float:
     return left - outline.boundingRect().left()
 
 
+def draw_info_icon(p: QPainter, cx: float, cy: float, color: QColor, r: float = 5.5) -> None:
+    """Draw a small circled "i".
+
+    Args:
+        p (QPainter): Painter.
+        cx (float): Centre x.
+        cy (float): Centre y.
+        color (QColor): Stroke colour.
+        r (float): Radius.
+
+    Returns:
+        None
+
+    """
+    p.save()
+    p.setPen(QPen(color, 1.1))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.setPen(QPen(color, 1.3, cap=Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(cx, cy - 0.4), QPointF(cx, cy + r * 0.48))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(QPointF(cx, cy - r * 0.45), 0.8, 0.8)
+    p.restore()
+
+
 class StatsRow(QWidget):
     """A row of stat tiles in one panel.
 
-    The rows are spaced by cap height, so the space above the label's capitals, between the
-    rows, and below the last baseline is optically even.
+    Each tile shows a label and a number; what the number covers is in a tooltip on the info
+    icon next to the label. Rows are spaced by cap height, so the space above the label's
+    capitals, between the rows, and below the number's baseline is optically even.
     """
 
-    PAD = 16.0  # panel edge to the label's cap top, and last baseline to the panel edge
-    GAP = 9.0  # baseline of one row to the cap top of the next
+    PAD = 16.0  # panel edge to the label's cap top, and the number's baseline to the panel edge
+    GAP = 10.0  # label baseline to the number's cap top
+    ICON_R = 5.5
 
     def __init__(self, tiles: Callable[[], Sequence[Tile]]) -> None:
         """Create the row.
@@ -210,14 +223,15 @@ class StatsRow(QWidget):
         self.f_label = font(12, QFont.Weight.Medium)
         self.f_value = font(23, QFont.Weight.DemiBold, display=True, tnum=True, track=-0.02)
         self.f_unit = font(13)
-        self.f_sub = font(11.5)
-        cap = {f: QFontMetricsF(f).capHeight() for f in (self.f_label, self.f_value, self.f_sub)}
-        self.label_y = self.PAD + cap[self.f_label]
-        self.value_y = self.label_y + self.GAP + cap[self.f_value]
-        self.sub_y = self.value_y + self.GAP + cap[self.f_sub]
-        self.value_cap = cap[self.f_value]
-        self.height_px = round(self.sub_y + self.PAD)
+        self.label_cap = QFontMetricsF(self.f_label).capHeight()
+        self.value_cap = QFontMetricsF(self.f_value).capHeight()
+        self.label_y = self.PAD + self.label_cap
+        self.value_y = self.label_y + self.GAP + self.value_cap
+        self.height_px = round(self.value_y + self.PAD)
         self.setFixedHeight(self.height_px)
+        self.setMouseTracking(True)
+        self._icons: list[tuple[QRectF, str]] = []  # info icon hit areas and their text, from the last paint
+        self._hover: int | None = None
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._clock = QTimer(self)  # keeps "today" and "since" current; display only
         self._clock.setInterval(60_000)
@@ -232,6 +246,72 @@ class StatsRow(QWidget):
 
         """
         return list(self._tiles())
+
+    def info_at(self, pos: QPointF) -> str:
+        """Return the info text for the icon under `pos`, or "".
+
+        Args:
+            pos (QPointF): Position in widget coordinates.
+
+        Returns:
+            str: Tooltip text.
+
+        """
+        return next((text for rect, text in self._icons if rect.contains(pos)), "")
+
+    def event(self, e: QEvent | None) -> bool:
+        """Show a tile's info as a tooltip while the mouse is on its info icon.
+
+        Args:
+            e (QEvent | None): Event.
+
+        Returns:
+            bool: Whether the event was handled.
+
+        """
+        if e is not None and e.type() == QEvent.Type.ToolTip and isinstance(e, QHelpEvent):
+            text = self.info_at(QPointF(e.pos()))
+            if text:
+                rect = next(r for r, t in self._icons if t == text)
+                QToolTip.showText(e.globalPos(), text, self, rect.toAlignedRect())
+            else:
+                QToolTip.hideText()
+                e.ignore()
+            return True
+        return super().event(e)
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Brighten the info icon under the mouse.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        hover = next((i for i, (rect, _t) in enumerate(self._icons) if rect.contains(event.position())), None)
+        if hover != self._hover:
+            self._hover = hover
+            self.setCursor(Qt.CursorShape.WhatsThisCursor if hover is not None else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, _event: object) -> None:  # noqa: N802
+        """Clear the hover state.
+
+        Args:
+            _event (object): Leave event.
+
+        Returns:
+            None
+
+        """
+        if self._hover is not None:
+            self._hover = None
+            self.unsetCursor()
+            self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802
         """Preferred size.
@@ -260,13 +340,22 @@ class StatsRow(QWidget):
             p.end()
             return
         cell_w = self.width() / len(tiles)
+        self._icons = []
         for i, tile in enumerate(tiles):
             x = i * cell_w
             if i:
                 p.setPen(QPen(theme.HAIR, 1))
                 p.drawLine(QPointF(round(x) + 0.5, self.PAD), QPointF(round(x) + 0.5, self.height() - self.PAD))
             left = x + 16
-            theme.text(p, _ink_x(left, tile.label, self.f_label), self.label_y, tile.label, self.f_label, INK2)
+            lx = _ink_x(left, tile.label, self.f_label)
+            lw = theme.text(p, lx, self.label_y, tile.label, self.f_label, INK2)
+            if tile.info:
+                cx = lx + lw + 6 + self.ICON_R
+                cy = self.label_y - self.label_cap / 2  # centred on the capitals
+                hovered = self._hover == len(self._icons)
+                draw_info_icon(p, cx, cy, INK2 if hovered else INK3, self.ICON_R)
+                hit = QRectF(cx - 10, cy - 10, 20, 20)
+                self._icons.append((hit, tile.info))
             vx = _ink_x(left, tile.value, self.f_value)
             right = vx + theme.text(p, vx, self.value_y, tile.value, self.f_value, INK)
             if tile.unit:
@@ -275,9 +364,6 @@ class StatsRow(QWidget):
                 # Bars stand on the number's baseline and the tallest reaches its cap height.
                 spark = QRectF(right + 10, self.value_y - self.value_cap, x + cell_w - 16 - right - 10, self.value_cap)
                 self._spark(p, spark, tile.spark)
-            if tile.sub:
-                sub = fit_text(tile.sub, tile.sub_short, cell_w - 32)
-                theme.text(p, _ink_x(left, sub, self.f_sub), self.sub_y, sub, self.f_sub, INK3)
         p.end()
 
     @staticmethod

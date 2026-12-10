@@ -6,7 +6,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
-from PyQt6.QtGui import QFontMetricsF, QImage, QPainter
+from PyQt6.QtCore import QPointF
+from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from poemarcut import currency, history, settings
@@ -253,11 +254,11 @@ def test_average_cut_tile_says_which_period(qapp: QApplication) -> None:  # noqa
     empty = stats.overview_tiles(Stats(), 0)
 
     assert session[3].value == "\u221212%"
-    assert session[3].sub == "this session \u00b7 2 of 5 switched currency"
-    assert session[3].sub_short == "this session"
-    assert all_time[3].sub == "all time"
+    assert "this session" in session[3].info
+    assert "2 of 5 switched" in session[3].info
+    assert "all your reprices" in all_time[3].info
     assert empty[3].value == "\u2013"
-    assert empty[3].sub == "no reprices yet"
+    assert "first reprice" in empty[3].info
 
 
 def test_session_tile_says_when_the_app_opened(qapp: QApplication) -> None:  # noqa: ARG001
@@ -265,8 +266,7 @@ def test_session_tile_says_when_the_app_opened(qapp: QApplication) -> None:  # n
     tile = stats.overview_tiles(Stats(session=2), start)[0]
 
     assert tile.value == "2"
-    assert tile.sub.startswith("app opened ")
-    assert tile.sub_short.startswith("since ")
+    assert tile.info.startswith("Reprices since you opened the app at ")
 
 
 def test_history_shows_value_given_up_in_divines(qapp: QApplication) -> None:  # noqa: ARG001
@@ -278,15 +278,17 @@ def test_history_shows_value_given_up_in_divines(qapp: QApplication) -> None:  #
     assert stats.fmt_value(1284.4) == "1,284 Divine"
 
 
-def test_fit_text_falls_back_to_the_short_line(qapp: QApplication) -> None:  # noqa: ARG001
-    long = "this session \u00b7 2 of 5 switched currency"
-    fm = QFontMetricsF(theme.font(11.5))
-    short_w = fm.horizontalAdvance("this session") + 1  # font metrics differ per platform
-    assert fm.horizontalAdvance(long) > short_w
+def test_tile_info_is_a_tooltip_on_the_info_icon(qapp: QApplication) -> None:  # noqa: ARG001
+    row = stats.StatsRow(lambda: [stats.Tile("Today", "6", "Reprices today."), stats.Tile("All time", "71")])
+    row.resize(600, row.height())
+    img = QImage(row.size(), QImage.Format.Format_ARGB32)
+    row.render(img)  # paint once so the icon positions are known
 
-    assert stats.fit_text(long, "this session", 1000) == long
-    assert stats.fit_text(long, "this session", short_w) == "this session"
-    assert stats.fit_text(long, "", 60).endswith("\u2026")
+    assert len(row._icons) == 1  # only tiles with info get an icon
+    icon = row._icons[0][0]
+    assert row.info_at(icon.center()) == "Reprices today."
+    assert row.info_at(QPointF(5, 5)) == ""
+    assert row.height() < 80  # no caption line any more
 
 
 # ----- hotkey names ------------------------------------------------------------------------------
