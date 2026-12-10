@@ -44,7 +44,10 @@ POLICY_QUOTES: tuple[tuple[str, str], ...] = (
             "Introducing features against these guidelines or our Terms of Use can result in account termination "
             "for you as well as your users."
         ),
-        "So PoEMarcut won't merge keys or add automation, not even as an option.",
+        (
+            "So by default every key does one action. Developer mode (Hotkeys tab, off by default) merges them into "
+            "one key against these rules, at your own risk. PoEMarcut has no automation, not even as an option."
+        ),
     ),
 )
 GGG_NOTICE = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
@@ -221,6 +224,8 @@ class AboutPage(Page):
                 "Use it at your own risk.",
             )
         )
+        self.dev_row = policy.add_row("Developer mode is on", "", button("Turn off", on_click=self._turn_off_dev_mode))
+        self.dev_row.label.set_color(AMBER)
         self.quotes = [policy.add(QuoteRow(q, policy_note(n, controller))) for q, n in POLICY_QUOTES]
         policy.add_row(
             "Source",
@@ -240,6 +245,7 @@ class AboutPage(Page):
         controller.checking_update_changed.connect(lambda _b: self._show_update())
         controller.settings_manager.settings_changed.connect(self._on_setting_changed)
         self._show_update()
+        self._show_dev_mode()
 
     def _on_setting_changed(self, field: str, _value: object) -> None:
         """Rename the keys in the policy notes when a hotkey changes.
@@ -252,10 +258,38 @@ class AboutPage(Page):
             None
 
         """
+        if field in {"logic.dev_mode", "keys.combo_key"}:
+            self._show_dev_mode()
         if not field.startswith("keys."):
             return
         for row, (_quote, note) in zip(self.quotes, POLICY_QUOTES, strict=True):
             row.note.setText(policy_note(note, self.c))
+
+    def _show_dev_mode(self) -> None:
+        """Warn, above the rules, while developer mode breaks them.
+
+        Returns:
+            None
+
+        """
+        settings = self.c.settings_manager.settings
+        on = bool(settings.logic.dev_mode)
+        self.dev_row.setVisible(on)
+        if on:
+            self.dev_row.hint.setText(
+                f"{str(settings.keys.combo_key).upper()} copies, opens and reprices in one press, which breaks the "
+                "third and fourth rules below. Your account can be banned for it."
+            )
+            self.dev_row.hint.setVisible(True)
+
+    def _turn_off_dev_mode(self) -> None:
+        """Turn developer mode off.
+
+        Returns:
+            None
+
+        """
+        self.c.settings_manager.update("logic", dev_mode=False)
 
     def _show_update(self) -> None:
         """Show the latest update check.
