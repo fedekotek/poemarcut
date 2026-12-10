@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import keyboard, logic, startup
+from poemarcut import keyboard, logic, sound, startup
 from poemarcut.history import Entry
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
@@ -1554,6 +1554,13 @@ class WindowPage(Page):
             "Show what was copied and the new price near the cursor for a moment. Problems always show, even with this off.",
             self.toast,
         )
+        self.sounds = Toggle(checked=g.sounds)
+        self.rows["sounds"] = behaviour.add_row(
+            "Sounds",
+            "A soft click after each copy and reprice, and a low tone when something goes wrong. "
+            "Handy when the pop-up can't show over the game.",
+            self.sounds,
+        )
         self.add(behaviour)
         self.finish()
 
@@ -1564,8 +1571,23 @@ class WindowPage(Page):
         self.to_tray.toggled.connect(lambda v: save(minimize_to_tray=v))
         self.start_min.toggled.connect(lambda v: save(start_minimized=v))
         self.toast.toggled.connect(lambda v: save(show_toast=v))
+        self.sounds.toggled.connect(self._on_sounds)
         self.autostart.toggled.connect(self._on_autostart)
         self._sm = sm
+
+    def _on_sounds(self, enabled: bool) -> None:  # noqa: FBT001
+        """Save the sounds switch, and play the copy click when it turns on so the volume can be checked.
+
+        Args:
+            enabled (bool): Desired state.
+
+        Returns:
+            None
+
+        """
+        self._sm.update("gui", sounds=enabled)
+        if enabled:
+            sound.play("copied")
 
     def _on_autostart(self, enabled: bool) -> None:  # noqa: FBT001
         """Register or unregister start with Windows.

@@ -550,6 +550,20 @@ class Controller(QObject):
         """
         return self.history.times_lowered(event.item_name, self.prices.league)
 
+    def item_memory(self, event: HotkeyEvent) -> tuple[int, float | None]:
+        """Say how often and when PoEMarcut last lowered a copied item in the current league.
+
+        Args:
+            event (HotkeyEvent): A "copied" event.
+
+        Returns:
+            tuple[int, float | None]: Number of saved reprices of the item and the Unix time of the latest
+            one; (0, None) for an item never lowered or without a name.
+
+        """
+        league = self.prices.league
+        return self.history.times_lowered(event.item_name, league), self.history.last_lowered(event.item_name, league)
+
     def clear_history(self) -> None:
         """Delete the saved history.
 
