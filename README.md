@@ -79,6 +79,9 @@ Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/deve
 >
 > Reading from the screen or clipboard may only be performed once per manual key press.
 
+### Developer mode (use at your own risk)
+**Hotkeys → Developer mode** adds a one-key reprice (F5 by default) that copies the item, opens its price dialog and reprices it in a single press. That is three game actions and two clipboard reads per key press, which **breaks the policy above and can get your account banned**. It's off by default, asks you to confirm before it turns on, and the sidebar shows when it's on. F1, F2 and F3 keep working one action at a time either way. Don't turn it on unless you accept that risk.
+
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 ## Installation / Running

@@ -68,6 +68,11 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
   services the global keyboard hook, and blocking it lags every key press on the PC (doubled letters).
 - No timers, auto-repeat, screen-reaction or memory reading. `tests/test_keyboard_currency_switch.py`
   asserts the F1/F2 parts of this.
+- **Developer mode** (`LogicSettings.dev_mode`, `KeySettings.combo_key`, `keyboard._handle_dev_combo`) is the one
+  deliberate exception, added at the user's request: F5 does copy + right-click + reprice in one press. It must
+  stay **off by default**, behind the confirm dialog quoting GGG's rule, with the sidebar/About warning while on.
+  Never turn it on by default, never extend it (no repeat, no auto-trigger), and keep the normal keys compliant
+  in every mode. `tests/test_dev_mode.py` asserts the combo key does nothing while it's off.
 
 ## Conventions
 - Lint/format: ruff, effectively `select = ALL` with inline `# noqa` where needed; Google-style docstrings
