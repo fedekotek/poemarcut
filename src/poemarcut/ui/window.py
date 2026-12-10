@@ -870,10 +870,13 @@ class MainWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
-    def quit(self) -> None:
+    def quit(self, *, summary: bool = True) -> None:
         """Save, stop the hotkeys and quit; after a session with reprices, sum it up for a moment first.
 
         Calling it again while quitting does nothing.
+
+        Args:
+            summary (bool): Show the session summary first (False when restarting for an update).
 
         Returns:
             None
@@ -889,7 +892,7 @@ class MainWindow(QWidget):
         area = self._summary_area()  # before hiding the tray icon, whose screen it uses
         if self.tray is not None:
             self.tray.hide()
-        if stats.session < 1:
+        if stats.session < 1 or not summary:
             self._finish_quit()
             return
         self.hide()
