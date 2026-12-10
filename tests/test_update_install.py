@@ -704,12 +704,13 @@ def test_verified_download_restarts_through_the_window(installable: MainWindow, 
     monkeypatch.setattr(update, "download_update", lambda *_a, **_k: downloaded)
     monkeypatch.setattr(update, "launch_installer", launched.append)
     monkeypatch.setattr(about_page, "RESTART_DELAY_MS", 0)
-    monkeypatch.setattr(installable, "quit", lambda: quits.append(True))  # the window's normal quit path
+    monkeypatch.setattr(installable, "quit", lambda *, summary=True: quits.append(summary))  # the window's normal quit path
     c, about = installable.c, installable.about
 
     assert c.install_update()
     wait_until(lambda: bool(quits))
 
+    assert quits == [False]  # no session summary while restarting
     assert launched == [downloaded]
     assert c.restarting_for_update
     assert about.version_row.hint.text() == "Restarting…"
@@ -749,7 +750,7 @@ def test_installer_that_cannot_start_falls_back_too(installable: MainWindow, ope
 
     monkeypatch.setattr(update, "launch_installer", broken)
     quits: list[bool] = []
-    monkeypatch.setattr(installable, "quit", lambda: quits.append(True))
+    monkeypatch.setattr(installable, "quit", lambda *, summary=True: quits.append(summary))
     c = installable.c
     c.downloading_update = True
 

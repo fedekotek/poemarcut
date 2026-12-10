@@ -419,12 +419,9 @@ class AboutPage(Page):
             None
 
         """
-        quit_window = getattr(self.window(), "quit", None)
+        quit_window = getattr(self.window(), "quit", None)  # MainWindow.quit; a page shown on its own has none
         if callable(quit_window):
-            try:
-                quit_window(summary=False)
-            except TypeError:  # a window whose quit() takes no arguments
-                quit_window()
+            quit_window(summary=False)
             return
         app = QApplication.instance()
         if app is not None:
