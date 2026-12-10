@@ -41,6 +41,8 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
 - Each hotkey is manually invoked, has one set function, and performs **one action that interacts with
   the game**. Don't merge hotkeys (e.g. copy item + right-click in one press); F1/F2/F3 are split on purpose.
 - Read the clipboard/screen at most **once per key press** (no polling loops).
+- Hotkey handlers run on a single worker thread, never in the pynput callback: on Windows that thread
+  services the global keyboard hook, and blocking it lags every key press on the PC (doubled letters).
 - No timers, auto-repeat, screen-reaction or memory reading. `tests/test_keyboard_currency_switch.py`
   asserts the F1/F2 parts of this.
 

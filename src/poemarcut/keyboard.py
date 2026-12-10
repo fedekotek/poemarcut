@@ -5,6 +5,7 @@ import logging
 import platform
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from typing import Any
 
@@ -121,8 +122,9 @@ class KeyboardListenerManager:
         """
         self._lock = Lock()
         self._listener: Listener | None = None
+        self._executor: ThreadPoolExecutor | None = None
 
-    def start(
+    def start(  # noqa: C901
         self,
         *,
         blocking: bool = True,
@@ -133,27 +135,50 @@ class KeyboardListenerManager:
         Returns: the started `Listener` when `blocking` is False, otherwise
         blocks until the listener exits and returns None.
         """
+        # One worker thread runs the hotkey handlers in order. pynput's listener thread also services
+        # the Windows low-level keyboard hook, so slow work there (sleeps, sending keys, network)
+        # holds up every key press on the PC, e.g. doubled letters from key auto-repeat.
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-hotkeys")
 
-        def _on_release(key: Key | KeyCode | None) -> bool:
-            """Wrap the module-level `on_release` used by the Listener.
+        def _handle_release(key: Key | KeyCode | None) -> None:
+            """Run the module-level `on_release` on the worker thread, stopping the listener if asked.
 
             Args:
                 key (Key | KeyCode | None): The released key event supplied by pynput.
 
             Returns:
-                bool: True to continue listening, False to stop.
+                None
 
             """
-            should_continue = on_release(key=key)
-            if not should_continue and on_stop is not None:
-                # Let on_stop exceptions propagate so they're visible to callers.
-                on_stop()
-            return should_continue
+            try:
+                if on_release(key=key):
+                    return
+                self.stop()
+                if on_stop is not None:
+                    on_stop()
+            except Exception:  # log instead of losing the error inside the worker future
+                logger.exception("Exception while handling key release event.")
+
+        def _on_release(key: Key | KeyCode | None) -> bool:
+            """Hand the key event to the worker thread and return immediately.
+
+            Args:
+                key (Key | KeyCode | None): The released key event supplied by pynput.
+
+            Returns:
+                bool: Always True; the worker stops the listener when the stop key is handled.
+
+            """
+            # The executor may already be shut down while the listener is stopping.
+            with contextlib.suppress(RuntimeError):
+                executor.submit(_handle_release, key)
+            return True
 
         listener = Listener(on_release=_on_release)  # type: ignore[arg-type]
 
         with self._lock:
             self._listener = listener
+            self._executor = executor
 
         if blocking:
             try:
@@ -163,6 +188,9 @@ class KeyboardListenerManager:
                 with self._lock:
                     if self._listener is listener:
                         self._listener = None
+                    if self._executor is executor:
+                        self._executor = None
+                executor.shutdown(wait=False, cancel_futures=True)
             return None
 
         # Non-blocking: start the listener in a separate thread and return it.
@@ -174,6 +202,9 @@ class KeyboardListenerManager:
             with self._lock:
                 if self._listener is listener:
                     self._listener = None
+                if self._executor is executor:
+                    self._executor = None
+            executor.shutdown(wait=False, cancel_futures=True)
             return None
         else:
             return listener
@@ -190,6 +221,12 @@ class KeyboardListenerManager:
         with self._lock:
             listener = self._listener
             self._listener = None
+            executor = self._executor
+            self._executor = None
+
+        if executor is not None:
+            # Don't wait: stop() may be called from the worker thread itself (stop key).
+            executor.shutdown(wait=False, cancel_futures=True)
 
         if listener is None:
             return
