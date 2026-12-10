@@ -107,6 +107,12 @@ class LogicSettings(BaseModel):
         description="Optional minimum amount to take off, in the minimum discount currency. Off if empty",
     )
     minimum_discount_currency: str = Field(default="chaos", description="Currency of the minimum discount")
+    price_floor: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional lowest price, in the price floor currency. F3 never cuts below it and says so instead. Off if empty",
+    )
+    price_floor_currency: str = Field(default="exalted", description="Currency of the price floor")
     price_endings: PriceEndings = Field(
         default="exact",
         description="exact: the price closest to the cut. charm: prefer prices just below a round number (89, 199). round: prefer round numbers (90, 480)",

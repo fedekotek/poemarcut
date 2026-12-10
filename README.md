@@ -51,6 +51,8 @@ F3 aims for the discount (default 10%) and only uses whole numbers, so the real 
 
 An optional **Minimum discount** (an amount in a chosen currency) is always taken off, even past the largest cut. The discount can't be set above **Switch currency above** or **Largest cut**.
 
+An optional **Price floor** (e.g. never below `5 exalted`) is never crossed, not even for the minimum discount: F3 cuts down to the floor at most, then tells you the item is at your floor instead of cutting further, so you can vendor it or keep the price.
+
 ### Price endings
 **Exact** (default) uses the price above. **Ends in 9** then drops it just below a round number (`90` → `89`, `1000` → `999`) and **Round** drops it to a round number (`484` → `480`), but only when that takes off at most 3% more of the old price (or 1 unit). They never raise the price and do nothing below 10.
 
