@@ -45,6 +45,7 @@ def install() -> None:
         [
             path_to_main,
             "--onefile",
+            "--name=poemarcut",
             "--noconsole",
             "--workpath=" + str(PROJ_ROOT / "build"),
             "--distpath=" + str(PROJ_ROOT / "dist"),
