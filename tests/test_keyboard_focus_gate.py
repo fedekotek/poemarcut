@@ -17,8 +17,8 @@ def test_rejected_focus_blocks_stop_key(monkeypatch: pytest.MonkeyPatch) -> None
 def test_rejected_focus_blocks_calcprice_and_leaves_state_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(keyboard, "is_poe_game_window", lambda: False)
 
-    keyboard._last_price = 42  # noqa: SLF001
-    keyboard._last_type = "chaos"  # noqa: SLF001
+    keyboard._last_price = 42
+    keyboard._last_type = "chaos"
 
     hotkey_mock = MagicMock()
     paste_mock = MagicMock(return_value="42")
@@ -29,18 +29,18 @@ def test_rejected_focus_blocks_calcprice_and_leaves_state_untouched(monkeypatch:
 
     hotkey_mock.assert_not_called()
     paste_mock.assert_not_called()
-    assert keyboard._last_price == 42  # noqa: SLF001
-    assert keyboard._last_type == "chaos"  # noqa: SLF001
+    assert keyboard._last_price == 42
+    assert keyboard._last_type == "chaos"
 
-    keyboard._last_price = None  # noqa: SLF001
-    keyboard._last_type = None  # noqa: SLF001
+    keyboard._last_price = None
+    keyboard._last_type = None
 
 
 def test_authorized_focus_allows_calcprice_to_proceed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(keyboard, "is_poe_game_window", lambda: True)
 
-    keyboard._last_price = None  # noqa: SLF001
-    keyboard._last_type = None  # noqa: SLF001
+    keyboard._last_price = None
+    keyboard._last_type = None
 
     hotkey_mock = MagicMock()
     paste_mock = MagicMock(return_value="100")

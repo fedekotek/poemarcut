@@ -6,8 +6,9 @@ import platform
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 
 import pyautogui
 import pyperclip
@@ -35,6 +36,39 @@ logger = logging.getLogger(__name__)
 _state_lock = Lock()
 _last_price: int | None = None
 _last_type: str | None = None
+_last_item_name: str | None = None
+
+
+@dataclass(frozen=True)
+class HotkeyEvent:
+    """Something a hotkey did, for the GUI (recent list, status, pop-up).
+
+    Attributes:
+        kind: "copied", "repriced", "warning" or "error".
+        message: Text to show the user.
+        item_name: Name of the item involved, if known.
+        old_price: Price before, if known.
+        old_currency: Currency before, if known.
+        new_price: Price after a reprice.
+        new_currency: Currency after a reprice.
+        cut_percent: Real value cut by a reprice, in percent.
+        at: When it happened (time.time()).
+
+    """
+
+    kind: Literal["copied", "repriced", "warning", "error"]
+    message: str
+    item_name: str | None = None
+    old_price: int | None = None
+    old_currency: str | None = None
+    new_price: int | None = None
+    new_currency: str | None = None
+    cut_percent: float | None = None
+    at: float = field(default_factory=time.time)
+
+
+# Called (on the hotkey worker thread) with each HotkeyEvent; set by `start_listener`.
+_event_callback: Callable[[HotkeyEvent], None] | None = None
 
 # Seconds to wait after sending ctrl+c before reading the copied item text from the clipboard.
 _ITEM_COPY_DELAY = 0.15
@@ -126,12 +160,21 @@ class KeyboardListenerManager:
         *,
         blocking: bool = True,
         on_stop: Callable[[], None] | None = None,
+        on_event: Callable[[HotkeyEvent], None] | None = None,
     ) -> Listener | None:
         """Start and track a `pynput` Listener with the provided parameters.
 
-        Returns: the started `Listener` when `blocking` is False, otherwise
-        blocks until the listener exits and returns None.
+        Args:
+            blocking (bool): Block until the listener exits.
+            on_stop (Callable[[], None] | None): Called when the stop key stops the listener.
+            on_event (Callable[[HotkeyEvent], None] | None): Called on the worker thread with each hotkey event.
+
+        Returns:
+            Listener | None: The started `Listener` when `blocking` is False, otherwise None.
+
         """
+        global _event_callback  # noqa: PLW0603
+        _event_callback = on_event
         # One worker thread runs the hotkey handlers in order. pynput's listener thread also services
         # the Windows low-level keyboard hook, so slow work there (sleeps, sending keys, network)
         # holds up every key press on the PC, e.g. doubled letters from key auto-repeat.
@@ -244,6 +287,7 @@ def start_listener(
     *,
     blocking: bool = True,
     on_stop: Callable[[], None] | None = None,
+    on_event: Callable[[HotkeyEvent], None] | None = None,
 ) -> Listener | None:
     """Start the keyboard listener.
 
@@ -251,17 +295,14 @@ def start_listener(
         blocking (bool): Whether to block the main thread with the listener. If False, the listener will run in a separate thread.
         on_stop (Callable[[], None] | None): Optional callback invoked when
             the listener stops itself by handling the configured stop key.
+        on_event (Callable[[HotkeyEvent], None] | None): Optional callback invoked on the
+            hotkey worker thread with each `HotkeyEvent` (copied, repriced, warnings).
 
     Returns:
         Listener | None: The started Listener when `blocking` is False, otherwise None.
 
     """
-    # Delegate to the module-level singleton manager. The manager handles
-    # storing and stopping the active Listener instance.
-    return _listener_manager.start(
-        blocking=blocking,
-        on_stop=on_stop,
-    )
+    return _listener_manager.start(blocking=blocking, on_stop=on_stop, on_event=on_event)
 
 
 def stop_listener() -> None:
@@ -277,8 +318,27 @@ def stop_listener() -> None:
     _listener_manager.stop()
 
 
-def _copy_hovered_item_price() -> tuple[int | None, str | None]:
-    """Copy the hovered item's text and extract its listed price and currency type.
+def _emit(event: HotkeyEvent) -> None:
+    """Send a hotkey event to the GUI callback, if one is registered.
+
+    Args:
+        event (HotkeyEvent): What happened.
+
+    Returns:
+        None
+
+    """
+    callback = _event_callback
+    if callback is None:
+        return
+    try:
+        callback(event)
+    except Exception:  # a GUI problem must never break the hotkeys
+        logger.exception("Hotkey event callback failed.")
+
+
+def _copy_hovered_item() -> Item | None:
+    """Copy the hovered item's text and parse it.
 
     The clipboard is cleared first so a failed copy can't be mistaken for the
     text of a previously copied item. The clipboard is read only once, per GGG's
@@ -286,32 +346,225 @@ def _copy_hovered_item_price() -> tuple[int | None, str | None]:
     once per manual key press").
 
     Returns:
-        tuple[int | None, str | None]: The (price, currency type) from the item's note,
-        or (None, None) if they could not be extracted.
+        Item | None: The parsed item, or None if nothing usable was copied.
 
     """
     pyperclip.copy("")
-    # Former "advanced item copy" ctrl+alt+c is now standard on ctrl+c on both PoE1 and PoE2.
-    # Send ctrl+c to copy hovered item text to clipboard
     pyautogui.hotkey("ctrl", "c")
     time.sleep(_ITEM_COPY_DELAY)  # give the game time to put the item text on the clipboard
     text = pyperclip.paste() or ""
+    if not text:
+        return None
+    try:
+        return Item.from_text(text=text)
+    except (ValueError, IndexError):
+        logger.warning("Could not parse the copied item text: %s", text)
+        return None
 
-    item = Item.from_text(text=text) if text else None
-    if item is not None and item.note is not None and item.note.price is not None and item.note.currency:
-        logger.info(
-            "Extracted price '%s' and currency '%s' from hovered item '%s'.",
-            item.note.price,
-            item.note.currency,
-            item.name,
+
+def _handle_copy_item() -> None:
+    """Copy the hovered item and remember its price and currency for F3.
+
+    Returns:
+        None
+
+    """
+    global _last_price, _last_type, _last_item_name
+    item = _copy_hovered_item()
+    note = item.note if item is not None else None
+    if item is not None and note is not None and note.price is not None and note.currency:
+        logger.info("Extracted price '%s' and currency '%s' from hovered item '%s'.", note.price, note.currency, item.name)
+        with _state_lock:
+            _last_price, _last_type, _last_item_name = note.price, note.currency, item.name
+        _emit(
+            HotkeyEvent(
+                kind="copied",
+                message=f"Copied {note.price} {currency_name(note.currency)}",
+                item_name=item.name,
+                old_price=note.price,
+                old_currency=note.currency,
+            ),
         )
-        return item.note.price, item.note.currency
+        return
+    with _state_lock:
+        _last_price, _last_type, _last_item_name = None, None, None
+    if item is None:
+        message = "Couldn't copy an item. Hover over a listed item first, with the price dialog closed."
+    else:
+        message = f"{item.name} has no price. Only listed items can be repriced."
+    logger.warning(message)
+    _emit(HotkeyEvent(kind="warning", message=message, item_name=item.name if item else None))
 
-    logger.warning("Failed to extract price and currency type from hovered item. Clipboard text was: %s", text)
-    return None, None
+
+def _select_currency(old_currency: str | None, new_currency: str) -> bool:
+    """Move the price dialog's currency dropdown from `old_currency` to `new_currency`.
+
+    The dropdown can't be typed into, so it is moved with arrow keys by the difference
+    between the two currencies' positions in the game's dropdown order.
+
+    Args:
+        old_currency (str | None): Currency the dropdown shows now.
+        new_currency (str): Currency to select.
+
+    Returns:
+        bool: True if the dropdown was moved, False if a position is unknown.
+
+    """
+    order = constants.MERCHANT_CURRENCY_ORDER
+    if old_currency not in order or new_currency not in order:
+        logger.warning("Can't move the currency dropdown from %s to %s.", old_currency, new_currency)
+        return False
+    pyautogui.press("tab")  # focus the currency dropdown
+    time.sleep(0.6)  # the dropdown needs a moment before it accepts arrow keys
+    diff = order[new_currency] - order[old_currency]
+    for _ in range(abs(diff)):
+        pyautogui.press("down" if diff > 0 else "up")
+        time.sleep(0.1)
+    pyautogui.press("enter")  # confirm the dropdown selection
+    return True
 
 
-def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
+def currency_name(currency_id: str | None) -> str:
+    """Return a currency's display name.
+
+    Args:
+        currency_id (str | None): Currency id, e.g. "chaos".
+
+    Returns:
+        str: The full name (e.g. "Chaos Orb"), the id if unknown, or "?" for None.
+
+    """
+    if currency_id is None:
+        return "?"
+    return constants.MERCHANT_CURRENCIES.get(currency_id, currency_id)
+
+
+def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:
+    """Work out the new price for the open price dialog, paste it and, if needed, switch currency.
+
+    Returns:
+        None
+
+    """
+    global _last_price, _last_type, _last_item_name
+    logic_settings = settings_manager.settings.logic
+    currency_settings = settings_manager.settings.currency
+    currencies = list(currency_settings.currencies)
+
+    # Copy the (pre-selected) price in the dialog
+    pyautogui.hotkey("ctrl", "c")
+    with _state_lock:
+        last_price, last_cur_type, item_name = _last_price, _last_type, _last_item_name
+
+    try:
+        raw_clip = pyperclip.paste()
+        try:
+            copied_price = parse_int_price(raw_clip)
+        except ValueError:
+            message = "The price box didn't contain a number. Open the price dialog first (F2)."
+            logger.warning("%s Clipboard was '%s'.", message, raw_clip)
+            _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
+            return
+
+        if last_price is not None and last_price != copied_price:
+            message = (
+                f"The price box shows {copied_price}, but the copied item was {last_price}. "
+                "Press the copy key on the same item first."
+            )
+            logger.warning(message)
+            _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
+            return
+
+        if copied_price < 1:
+            logger.error("Parsed price is less than 1 (%d). Aborting price calculation.", copied_price)
+            return
+
+        def _get_rate(*, from_currency: str, to_currency: str) -> float:
+            return currency.get_exchange_rate(
+                currency_settings.active_league,
+                from_currency,
+                to_currency,
+                autoupdate=currency_settings.autoupdate,
+            )
+
+        # The currency is never guessed: the dropdown moves relative to the current currency,
+        # so a wrong guess would select the wrong currency. Unknown currencies are only discounted in place.
+        known_currency = last_cur_type if last_cur_type in currencies else None
+        reprice = choose_reprice(
+            price=copied_price,
+            currency=known_currency,
+            currencies=currencies,
+            discount_percent=logic_settings.discount_percent,
+            max_actual_discount=logic_settings.max_actual_discount,
+            switch_currency_above=logic_settings.switch_currency_above,
+            minimum_discount=logic_settings.minimum_discount,
+            minimum_discount_currency=logic_settings.minimum_discount_currency,
+            price_endings=logic_settings.price_endings,
+            get_exchange_rate=_get_rate,
+        )
+        if reprice is None:
+            if copied_price == 1 and last_cur_type is None:
+                message = "Price is 1 and the currency is unknown. Press the copy key on the item before opening the price dialog."
+            elif copied_price == 1 and known_currency is None:
+                message = f"Price is 1 {currency_name(last_cur_type)}, which isn't in your currency list, so it can't be converted."
+            else:
+                message = (
+                    f"No lower price for {copied_price} {currency_name(last_cur_type)} "
+                    f"within your {logic_settings.max_actual_discount}% max cut."
+                )
+            logger.info(message)
+            _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
+            return
+
+        new_currency = reprice.currency if reprice.currency != last_cur_type else None
+
+        # Small delay before pasting to ensure the price dialog is ready for input
+        time.sleep(logic_settings.price_delay)
+        logger.info(
+            "Pasting new price '%d', previous price was '%d'. (%.2f%%)",
+            reprice.price,
+            copied_price,
+            reprice.cut_percent,
+        )
+        pyperclip.copy(str(reprice.price))
+        pyautogui.hotkey("ctrl", "v")
+
+        if new_currency is not None and not _select_currency(last_cur_type, new_currency):
+            _emit(
+                HotkeyEvent(
+                    kind="warning",
+                    message=f"Pasted {reprice.price} but couldn't select {currency_name(new_currency)} in the dropdown.",
+                    item_name=item_name,
+                ),
+            )
+            return
+
+        if logic_settings.enter_after_calcprice:
+            pyautogui.press("enter")  # confirm the new price
+
+        new_cur = reprice.currency if reprice.currency is not None else last_cur_type
+        _emit(
+            HotkeyEvent(
+                kind="repriced",
+                message=(
+                    f"{copied_price} {currency_name(last_cur_type)} \u2192 {reprice.price} {currency_name(new_cur)}"
+                    f" (\u2212{reprice.cut_percent:.0f}%)"
+                ),
+                item_name=item_name,
+                old_price=copied_price,
+                old_currency=last_cur_type,
+                new_price=reprice.price,
+                new_currency=new_cur,
+                cut_percent=reprice.cut_percent,
+            ),
+        )
+    finally:
+        # The remembered price was used (or doesn't match); it's no longer valid.
+        with _state_lock:
+            _last_price, _last_type, _last_item_name = None, None, None
+
+
+def on_release(  # noqa: C901, PLR0912
     key: Key | KeyCode | None,
 ) -> bool:
     """Handle pynput key release events.
@@ -323,12 +576,7 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
         bool: True to continue listening, False to stop.
 
     """
-    # Use module-level persisted state so the value extracted when the
-    # `copyitem_key` is pressed is available later when `calcprice_key` is
-    # pressed. Access is protected with `_state_lock`.
-    global _last_price, _last_type
-
-    if key is None:
+    if key is None or not isinstance(key, (Key, KeyCode)):
         return True
 
     if not is_poe_game_window():
@@ -350,239 +598,36 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         _parsed_keys[k] = keyorkeycode_from_str(key_str=v)
                     except ValueError:
                         logger.exception("Invalid hotkey binding '%s' for key '%s'; skipping.", v, k)
-                        # skip invalid binding but keep listener running
                 _cached_key_strs.clear()
                 _cached_key_strs.update(key_strs)
-        discount_percent: int = settings_manager.settings.logic.discount_percent
+            bindings = dict(_parsed_keys)
 
-        max_actual_discount: int = settings_manager.settings.logic.max_actual_discount
-        enter_after_calcprice: bool = settings_manager.settings.logic.enter_after_calcprice
-        game: int = settings_manager.settings.currency.active_game
-        league: str = settings_manager.settings.currency.active_league
-        raw_currencies = (
-            settings_manager.settings.currency.poe1currencies
-            if game == 1
-            else settings_manager.settings.currency.poe2currencies
-        )
-        currencies: list[str] = list(raw_currencies.keys())
-        merchant_currency_prefixes = (
-            constants.POE1_MERCHANT_CURRENCY_PREFIXES if game == 1 else constants.POE2_MERCHANT_CURRENCY_PREFIXES
-        )
+        def _pressed(name: str) -> bool:
+            binding = bindings.get(name)
+            return binding is not None and binding_matches(event_key=key, binding=binding)
 
-        # Helper to fetch parsed binding safely (may be missing if parsing failed)
-        def _get_binding(name: str) -> tuple[str, Any] | None:
-            """Retrieve a parsed binding by name from the module cache.
-
-            Args:
-                name (str): The settings key name for the binding.
-
-            Returns:
-                tuple[str, Any] | None: Parsed binding tuple or None if missing.
-
-            """
-            with _parsed_keys_lock:
-                return _parsed_keys.get(name)
-
-        copyitem_key = _get_binding("copyitem_key")
-        rightclick_key = _get_binding("rightclick_key")
-        calcprice_key = _get_binding("calcprice_key")
-        enter_key = _get_binding("enter_key")
-        stop_key = _get_binding("stop_key")
-
-        if (
-            copyitem_key is not None
-            and isinstance(key, (Key, KeyCode))
-            and binding_matches(event_key=key, binding=copyitem_key)
-        ):
-            logger.info("Attempting to extract price and currency type from hovered item.")
-            price, cur_type = _copy_hovered_item_price()
-            with _state_lock:
-                _last_price, _last_type = price, cur_type
-
-        if (
-            rightclick_key is not None
-            and isinstance(key, (Key, KeyCode))
-            and binding_matches(event_key=key, binding=rightclick_key)
-        ):
+        if _pressed("copyitem_key"):
+            _handle_copy_item()
+        elif _pressed("rightclick_key"):
             # Only right-click here: GGG's macro rules allow one game interaction per key press,
             # so copying the item (copyitem_key) stays a separate hotkey.
-            logger.info("Attempting to open price dialog with right click.")
-            # Right click to open price dialog
-            # prefer to use pydirectinput because pyautogui.rightclick doesn't work properly in the game
+            logger.info("Opening the price dialog with a right click.")
+            # pydirectinput because pyautogui's right click doesn't register in the game on Windows
             if platform.system() == "Windows" and pydirectinput is not None:
                 pydirectinput.rightClick()
             else:
-                pyautogui.rightClick()  # this doesn't work on Windows, untested on other platforms
-
-        elif (
-            calcprice_key is not None
-            and isinstance(key, (Key, KeyCode))
-            and binding_matches(event_key=key, binding=calcprice_key)
-        ):
-            logger.info("Attempting to calculate discounted price and update clipboard and price dialog.")
-            # Copy (pre-selected) price to the clipboard
-            # use pyautogui because it sends keys faster
-            pyautogui.hotkey("ctrl", "c")
-
-            with _state_lock:
-                last_price, last_cur_type = _last_price, _last_type
-
-            try:
-                raw_clip = pyperclip.paste()
-                try:
-                    # Parse current price from clipboard. Strip any thousands separators (locale dependent).
-                    copied_price: int = parse_int_price(raw_clip)
-                except ValueError:
-                    logger.warning(
-                        "Clipboard value '%s' is not a valid integer. Aborting price calculation.",
-                        raw_clip,
-                    )
-                    return True  # do nothing if clipboard value is not a valid int
-
-                if (
-                    last_price is not None and last_price != copied_price
-                ):  # sanity check that both parsed prices are the same
-                    logger.warning(
-                        "Clipboard price (%d) does not match expected last price (%d). Aborting price calculation.",
-                        copied_price,
-                        last_price,
-                    )
-                    return True  # do nothing if clipboard price doesn't match previously parsed price
-
-                if copied_price < 1:
-                    logger.error("Parsed price is less than 1 (%d). Aborting price calculation.", copied_price)
-                    return True  # do nothing if current price is less than 1
-
-                # If the currency type is unknown, it is never guessed: the dropdown is moved with arrow
-                # keys relative to the current currency, so a wrong guess selects the wrong currency.
-                # Unknown-currency prices are only discounted within the same currency.
-
-                def _get_rate(*, from_currency: str, to_currency: str) -> float:
-                    return currency.get_exchange_rate(
-                        game=game,
-                        league=league,
-                        from_currency=from_currency,
-                        to_currency=to_currency,
-                        autoupdate=settings_manager.settings.currency.autoupdate,
-                    )
-
-                # Try the item's currency and each cheaper one, and take the price whose real cut is
-                # closest to the configured discount (see logic.choose_reprice).
-                logic_settings = settings_manager.settings.logic
-                reprice = choose_reprice(
-                    price=copied_price,
-                    currency=last_cur_type if last_cur_type in currencies else None,
-                    currencies=currencies,
-                    discount_percent=discount_percent,
-                    max_actual_discount=max_actual_discount,
-                    switch_currency_above=logic_settings.switch_currency_above,
-                    minimum_discount=logic_settings.minimum_discount,
-                    minimum_discount_currency=logic_settings.minimum_discount_currency,
-                    get_exchange_rate=_get_rate,
-                )
-                if reprice is None:
-                    if copied_price == 1 and last_cur_type is None:
-                        logger.warning(
-                            "Price is 1 but the item's currency is unknown, so it can't be converted to another currency. "
-                            "Press the copy item hotkey on the item before opening the price dialog.",
-                        )
-                    else:
-                        logger.info(
-                            "No lower price for %d %s within the max discount of %d%%. Price not adjusted.",
-                            copied_price,
-                            last_cur_type or "(unknown currency)",
-                            max_actual_discount,
-                        )
-                    return True
-
-                new_price: int = reprice.price
-                actual_discount = reprice.cut_percent
-                next_cur_type: str | None = reprice.currency if reprice.currency != last_cur_type else None
-
-                # Small delay before pasting to ensure the price dialog is ready for input
-                time.sleep(settings_manager.settings.logic.price_delay)
-
-                # Paste the new price from clipboard
-                logger.info(
-                    "Pasting new price '%d', previous price was '%d'. (%.2f%%)",
-                    new_price,
-                    copied_price,
-                    actual_discount,
-                )
-                pyperclip.copy(str(new_price))
-                pyautogui.hotkey("ctrl", "v")
-
-                # Change currency dropdown if currency was converted
-                if next_cur_type is not None:
-                    logger.info("Attempting to select next currency '%s' in dropdown.", next_cur_type)
-                    # tab to switch focus to currency dropdown
-                    pyautogui.press("tab")
-
-                    # move the selection in the dropdown by typing the prefix, or using arrow keys
-                    prefix = merchant_currency_prefixes[next_cur_type]
-                    time.sleep(0.6)  # long delay is needed for the dropdown to be ready for whatever reason
-
-                    # typing to select from dropdown doesn't work well with more than ~3 characters, since there's a timeout
-                    # as of PoE2 ~0.5.3, GGG broke typing to select currencies in the dropdown, so skip to arrow keys for PoE2
-                    # as of Poe1 ~3.29b, GGG broke typing to select currencies in the dropdown, so skip to arrow keys for PoE1 also
-                    if len(prefix) <= 3 and game not in {2, 1}:  # noqa: PLR2004
-                        pyautogui.write(prefix, interval=0.1)
-                    # for longer prefixes, we need to determine the numerical difference of the indexes and then use arrow keys
-                    elif last_cur_type is not None:
-                        cur_index = list(merchant_currency_prefixes.keys()).index(last_cur_type)
-                        target_index = list(merchant_currency_prefixes.keys()).index(next_cur_type)
-                        index_diff = target_index - cur_index
-                        if index_diff > 0:
-                            for _ in range(index_diff):
-                                pyautogui.press("down")
-                                time.sleep(0.1)
-                        elif index_diff < 0:
-                            for _ in range(-index_diff):
-                                pyautogui.press("up")
-                                time.sleep(0.1)
-                    else:
-                        logger.warning(
-                            "Unable to select next currency because current currency type is unknown and next currency prefix '%s' is too long.",
-                            prefix,
-                        )
-                        return True  # do nothing
-
-                    # enter to confirm the dropdown selection
-                    pyautogui.press("enter")
-
-                if enter_after_calcprice:
-                    # Press enter to confirm new price
-                    pyautogui.press("enter")
-            finally:
-                # Clear persisted price/type since it was processed and is no longer valid.
-                with _state_lock:
-                    _last_price, _last_type = None, None
-
-        elif (
-            enter_key is not None
-            and isinstance(key, (Key, KeyCode))
-            and binding_matches(event_key=key, binding=enter_key)
-        ):
-            if not enter_after_calcprice:
-                # Press enter to confirm new price
+                pyautogui.rightClick()
+        elif _pressed("calcprice_key"):
+            _handle_calc_price(settings_manager)
+        elif _pressed("enter_key"):
+            if not settings_manager.settings.logic.enter_after_calcprice:
                 pyautogui.press("enter")
-        elif (
-            stop_key is not None
-            and isinstance(key, (Key, KeyCode))
-            and binding_matches(event_key=key, binding=stop_key)
-        ):
+        elif _pressed("stop_key"):
             logger.info("Stop key pressed, stopping listener.")
             return False
-
-    except (
-        OSError,
-        RuntimeError,
-        pyautogui.FailSafeException,
-        LookupError,
-        pyperclip.PyperclipException,
-    ):
-        logger.exception("Exception while handling key release event.")
-
+    except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
+        logger.exception("Error handling key release event.")
+        _emit(HotkeyEvent(kind="error", message="Something went wrong handling that key. See poemarcut.log in the Window tab folder."))
     return True
 
 

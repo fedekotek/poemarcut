@@ -24,13 +24,15 @@ def run_tests() -> bool:
 
 
 def install() -> None:
-    """Build release executable using PyInstaller and package it + config file into a zip file.
+    """Build release executable using PyInstaller and package it into a zip file.
+
+    Set ``POEMARCUT_SKIP_TESTS=1`` to skip the test run (CI runs the tests in a separate step).
 
     Returns:
         None
 
     """
-    if not run_tests():
+    if os.environ.get("POEMARCUT_SKIP_TESTS") != "1" and not run_tests():
         print("Tests failed, aborting build.")  # noqa: T201
         return
 
@@ -49,11 +51,7 @@ def install() -> None:
             "--icon=" + str(PROJ_ROOT / "assets" / "icon.ico"),
             "--splash=" + str(PROJ_ROOT / "assets" / "splash.png"),
             "--add-data=" + str(PROJ_ROOT / "assets" / "icon.ico") + os.pathsep + "assets",
-            "--add-data=" + str(PROJ_ROOT / "assets" / "gear.ico") + os.pathsep + "assets",
-            "--add-data=" + str(PROJ_ROOT / "assets" / "Fontin-Bold.otf") + os.pathsep + "assets",
-            "--add-data=" + str(PROJ_ROOT / "assets" / "Fontin-Italic.otf") + os.pathsep + "assets",
-            "--add-data=" + str(PROJ_ROOT / "assets" / "Fontin-Regular.otf") + os.pathsep + "assets",
-            "--add-data=" + str(PROJ_ROOT / "assets" / "Fontin-SmallCaps.otf") + os.pathsep + "assets",
+            "--add-data=" + str(PROJ_ROOT / "assets" / "fonts") + os.pathsep + "assets/fonts",
         ]
     )
 

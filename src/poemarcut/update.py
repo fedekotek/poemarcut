@@ -7,8 +7,10 @@ import requests
 
 from poemarcut import __version__
 
-GITHUB_RELEASE_URL = "https://github.com/cdrg/poemarcut/releases/latest"
-GITHUB_RELEASES_API_URL = "https://api.github.com/repos/cdrg/poemarcut/releases/latest"
+# This fork's releases (built by .github/workflows/build.yml). The original project is cdrg/poemarcut.
+GITHUB_REPO = "fedekotek/poemarcut"
+GITHUB_RELEASE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,9 @@ def get_github_version() -> str | None:
     """
     try:
         response = requests.get(GITHUB_RELEASES_API_URL, timeout=5)
+        if response.status_code == 404:  # noqa: PLR2004 - no releases published yet
+            logger.info("No GitHub releases published yet")
+            return None
         response.raise_for_status()
     except requests.RequestException:
         logger.exception("Error fetching current GitHub version number")

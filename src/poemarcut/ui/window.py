@@ -1,0 +1,875 @@
+"""The main window: a frameless, rounded window with a sidebar, the pages, a tray icon and the pop-up."""
+
+import logging
+import random
+
+from PyQt6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
+from PyQt6.QtGui import (
+    QAction,
+    QBrush,
+    QCloseEvent,
+    QColor,
+    QFont,
+    QIcon,
+    QImage,
+    QLinearGradient,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QMenu,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+
+from poemarcut import settings
+from poemarcut.keyboard import HotkeyEvent
+from poemarcut.ui import theme
+from poemarcut.ui.controller import Controller
+from poemarcut.ui.pages import (
+    CurrenciesPage,
+    HotkeysPage,
+    OverviewPage,
+    PricingPage,
+    WindowPage,
+)
+from poemarcut.ui.theme import HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
+from poemarcut.ui.toast import Toast
+from poemarcut.ui.widgets import Toggle, key_label
+
+logger = logging.getLogger(__name__)
+
+SHADOW = 16  # transparent margin around the window for its shadow (and edge resizing)
+CORNER = 12
+TITLE_H = 44
+SIDEBAR_W = 196
+RESIZE_BAND = 8
+MIN_SIZE = QSize(780, 560)
+PAGES = (("overview", "Overview"), ("pricing", "Pricing"), ("currencies", "Currencies"), ("hotkeys", "Hotkeys"), ("window", "Window"))
+
+
+def _grain() -> QPixmap:
+    """Return a tile of film grain for the window background.
+
+    Returns:
+        QPixmap: 128x128 noise tile.
+
+    """
+    rnd = random.Random(7)  # noqa: S311 - texture, not security
+    img = QImage(128, 128, QImage.Format.Format_ARGB32)
+    for y in range(128):
+        for x in range(128):
+            v = rnd.randint(0, 255)
+            img.setPixelColor(x, y, QColor(v, v, v, 255))
+    return QPixmap.fromImage(img)
+
+
+def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
+    """Draw the app mark: three descending steps (the price ladder) on a light tile.
+
+    Args:
+        p (QPainter): Painter.
+        x (float): Left.
+        y (float): Top.
+        s (float): Size.
+
+    Returns:
+        None
+
+    """
+    g = QLinearGradient(0, y, 0, y + s)
+    g.setColorAt(0, QColor("#f4f6f8"))
+    g.setColorAt(1, QColor("#c9ccd1"))
+    theme.rrect(p, QRectF(x, y, s, s), s * 0.28, QBrush(g))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(WIN)
+    for i in range(3):
+        bw = s * 0.16
+        bh = s * (0.52 - i * 0.14)
+        bx = x + s * 0.24 + i * (bw + s * 0.06)
+        p.drawRoundedRect(QRectF(bx, y + s * 0.76 - bh, bw, bh), 1, 1)
+
+
+def app_icon() -> QIcon:
+    """Return the app icon (the bundled .ico, or the drawn mark).
+
+    Returns:
+        QIcon: Icon.
+
+    """
+    ico = theme.assets_dir() / "icon.ico"
+    if ico.exists():
+        return QIcon(str(ico))
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    draw_mark(p, 4, 4, 56)
+    p.end()
+    return QIcon(pm)
+
+
+def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None:  # noqa: C901
+    """Draw a small line icon for a sidebar item.
+
+    Args:
+        p (QPainter): Painter.
+        kind (str): Page id.
+        x (float): Left.
+        y (float): Top.
+        c (QColor): Colour.
+
+    Returns:
+        None
+
+    """
+    p.setPen(QPen(c, 1.3, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if kind == "pricing":
+        for i, k in enumerate((4, 10, 6)):
+            yy = y + 3 + i * 5
+            p.drawLine(QPointF(x, yy), QPointF(x + 14, yy))
+            p.setBrush(WIN)
+            p.drawEllipse(QPointF(x + k, yy), 1.8, 1.8)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+    elif kind == "currencies":
+        for i in range(3):
+            p.drawEllipse(QRectF(x + 1, y + 9 - i * 4, 12, 5))
+    elif kind == "hotkeys":
+        p.drawRoundedRect(QRectF(x, y + 2, 14, 10), 2, 2)
+        for i in range(3):
+            p.drawPoint(QPointF(x + 4 + i * 3, y + 5.5))
+        p.drawLine(QPointF(x + 4, y + 9), QPointF(x + 10, y + 9))
+    elif kind == "overview":
+        for dx in (0, 8):
+            for dy in (0, 8):
+                p.drawRoundedRect(QRectF(x + dx, y + dy, 6, 6), 1.5, 1.5)
+    elif kind == "window":
+        p.drawRoundedRect(QRectF(x, y + 1, 14, 12), 2, 2)
+        p.drawLine(QPointF(x, y + 4.5), QPointF(x + 14, y + 4.5))
+
+
+class TitleBar(QWidget):
+    """The top strip: app name on the left, minimize and close on the right; drag to move."""
+
+    minimize_clicked = pyqtSignal()
+    close_clicked = pyqtSignal()
+
+    def __init__(self) -> None:
+        """Create the title bar.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        self.setFixedHeight(TITLE_H)
+        self.setMouseTracking(True)
+        self._hover: str | None = None
+
+    def _button_at(self, pos: QPointF) -> str | None:
+        """Return which window button is under a point.
+
+        Args:
+            pos (QPointF): Point in widget coordinates.
+
+        Returns:
+            str | None: "min", "close" or None.
+
+        """
+        if pos.y() > TITLE_H - 4:
+            return None
+        if self.width() - 40 <= pos.x() <= self.width() - 4:
+            return "close"
+        if self.width() - 74 <= pos.x() < self.width() - 40:
+            return "min"
+        return None
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Track the hovered button.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        hover = self._button_at(event.position())
+        if hover != self._hover:
+            self._hover = hover
+            self.update()
+
+    def leaveEvent(self, _event: QEvent | None) -> None:  # noqa: N802
+        """Clear the hover state.
+
+        Args:
+            _event (QEvent | None): Leave event.
+
+        Returns:
+            None
+
+        """
+        self._hover = None
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Click a button, or start moving the window.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        button = self._button_at(event.position())
+        if button == "close":
+            self.close_clicked.emit()
+        elif button == "min":
+            self.minimize_clicked.emit()
+        else:
+            handle = self.window().windowHandle()
+            if handle is not None:
+                handle.startSystemMove()
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the title bar.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width()
+        draw_mark(p, 16, 13, 18)
+        theme.text(p, 43, 26.5, "PoEMarcut", font(13, QFont.Weight.DemiBold, track=-0.01), INK)
+        for name, cx in (("min", w - 57), ("close", w - 22)):
+            if self._hover == name:
+                bg = QColor(232, 72, 72, 200) if name == "close" else QColor(255, 255, 255, 16)
+                theme.rrect(p, QRectF(cx - 15, 9, 30, 26), 7, bg)
+            color = INK if self._hover == name else INK3
+            p.setPen(QPen(color, 1.2, cap=Qt.PenCapStyle.RoundCap))
+            if name == "min":
+                p.drawLine(QPointF(cx - 4.5, 22.5), QPointF(cx + 4.5, 22.5))
+            else:
+                p.drawLine(QPointF(cx - 4, 18), QPointF(cx + 4, 26))
+                p.drawLine(QPointF(cx + 4, 18), QPointF(cx - 4, 26))
+        hline(p, 0, w, TITLE_H - 0.5)
+        p.end()
+
+
+class Sidebar(QWidget):
+    """Page navigation and the hotkeys on/off card."""
+
+    page_selected = pyqtSignal(int)
+
+    ITEM_H = 32
+    ITEM_GAP = 4
+
+    def __init__(self, controller: Controller) -> None:
+        """Create the sidebar.
+
+        Args:
+            controller (Controller): App state.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        self.c = controller
+        self.setFixedWidth(SIDEBAR_W)
+        self.setMouseTracking(True)
+        self.current = 0
+        self._hover: int | None = None
+        self.toggle = Toggle(checked=controller.hotkeys_enabled)
+        self.toggle.setParent(self)
+        self.toggle.setToolTip("Turn the hotkeys on or off")
+        self.toggle.toggled.connect(lambda on: controller.set_hotkeys(enabled=on))
+        controller.hotkeys_changed.connect(self._on_hotkeys)
+        controller.settings_manager.settings_changed.connect(lambda field, _v: self.update() if field.startswith("keys.") else None)
+
+    def _on_hotkeys(self, enabled: bool) -> None:  # noqa: FBT001
+        """Show the hotkeys state.
+
+        Args:
+            enabled (bool): Current state.
+
+        Returns:
+            None
+
+        """
+        self.toggle.set_checked_quietly(enabled)
+        self.update()
+
+    def _item_rects(self) -> list[QRectF]:
+        """Return the clickable rectangle of each page item.
+
+        Returns:
+            list[QRectF]: One per page.
+
+        """
+        rects = []
+        y = 14.0
+        for i in range(len(PAGES)):
+            if i == 1:
+                y += 30  # "Settings" label
+            rects.append(QRectF(10, y, SIDEBAR_W - 20, self.ITEM_H))
+            y += self.ITEM_H + self.ITEM_GAP
+        return rects
+
+    def _card_rect(self) -> QRectF:
+        """Return the hotkeys card rectangle.
+
+        Returns:
+            QRectF: Card.
+
+        """
+        return QRectF(10, self.height() - 62, SIDEBAR_W - 20, 50)
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802
+        """Keep the toggle inside the card.
+
+        Args:
+            event (object): Resize event.
+
+        Returns:
+            None
+
+        """
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        card = self._card_rect()
+        hint = self.toggle.sizeHint()
+        self.toggle.setGeometry(int(card.right() - hint.width() - 12), int(card.center().y() - hint.height() / 2), hint.width(), hint.height())
+
+    def set_current(self, index: int) -> None:
+        """Highlight a page.
+
+        Args:
+            index (int): Page index.
+
+        Returns:
+            None
+
+        """
+        self.current = index
+        self.update()
+
+    def _index_at(self, pos: QPointF) -> int | None:
+        """Return the page item under a point.
+
+        Args:
+            pos (QPointF): Point.
+
+        Returns:
+            int | None: Page index, or None.
+
+        """
+        return next((i for i, r in enumerate(self._item_rects()) if r.contains(pos)), None)
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Track the hovered item.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        hover = self._index_at(event.position())
+        if hover != self._hover:
+            self._hover = hover
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hover is not None else Qt.CursorShape.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, _event: QEvent | None) -> None:  # noqa: N802
+        """Clear the hover state.
+
+        Args:
+            _event (QEvent | None): Leave event.
+
+        Returns:
+            None
+
+        """
+        self._hover = None
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Select the clicked page.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        index = self._index_at(event.position())
+        if index is not None:
+            self.page_selected.emit(index)
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the sidebar.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rects = self._item_rects()
+        theme.text(p, 22, rects[1].top() - 11, "Settings", font(11.5, QFont.Weight.Medium), INK3)
+        for i, ((kind, label), r) in enumerate(zip(PAGES, rects, strict=True)):
+            active = i == self.current
+            if active:
+                theme.rrect(p, r, 8, QColor(255, 255, 255, 14), HAIR)
+            elif i == self._hover:
+                theme.rrect(p, r, 8, QColor(255, 255, 255, 7))
+            draw_nav_icon(p, kind, r.left() + 11, r.top() + 9, INK if active else INK3)
+            weight = QFont.Weight.Medium if active else QFont.Weight.Normal
+            theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
+
+        card = self._card_rect()
+        theme.rrect(p, card, 10, QColor(255, 255, 255, 8), HAIR)
+        on = self.c.hotkeys_enabled
+        dot = QPointF(card.left() + 16, card.top() + 18)
+        if on:
+            halo = QRadialGradient(dot, 7)
+            halo.setColorAt(0, QColor(74, 222, 128, 110))
+            halo.setColorAt(1, QColor(74, 222, 128, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(halo))
+            p.drawEllipse(dot, 7, 7)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(LIVE if on else INK3)
+        p.drawEllipse(dot, 3, 3)
+        stop = key_label(self.c.settings_manager.settings.keys.stop_key)
+        theme.text(p, card.left() + 27, card.top() + 22, "Hotkeys on" if on else "Hotkeys off", font(12.5, QFont.Weight.Medium), INK)
+        theme.text(p, card.left() + 27, card.top() + 38, f"{stop} to pause" if on else "Paused", font(11.5), INK3)
+        p.end()
+
+
+class MainWindow(QWidget):
+    """The app window."""
+
+    def __init__(self, controller: Controller) -> None:
+        """Create the window and its pages.
+
+        Args:
+            controller (Controller): App state.
+
+        Returns:
+            None
+
+        """
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.c = controller
+        self.sm = controller.settings_manager
+        self.setWindowTitle("PoEMarcut")
+        self.setWindowIcon(app_icon())
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setMouseTracking(True)
+        self.setMinimumSize(MIN_SIZE + QSize(2 * SHADOW, 2 * SHADOW))
+        self._grain = _grain()
+        self._quitting = False
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(SHADOW, SHADOW, SHADOW, SHADOW)
+        outer.setSpacing(0)
+        self.title_bar = TitleBar()
+        outer.addWidget(self.title_bar)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.sidebar = Sidebar(controller)
+        body.addWidget(self.sidebar)
+        self.stack = QStackedWidget()
+        self.pages = [
+            OverviewPage(controller),
+            PricingPage(controller),
+            CurrenciesPage(controller),
+            HotkeysPage(controller),
+            WindowPage(controller),
+        ]
+        for page in self.pages:
+            self.stack.addWidget(page)
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+
+        self.toast = Toast(controller.icons)
+        self.tray = self._make_tray()
+
+        self.title_bar.close_clicked.connect(self.quit)
+        self.title_bar.minimize_clicked.connect(self.minimize)
+        self.sidebar.page_selected.connect(self.show_page)
+        controller.event_received.connect(self._on_event)
+        self.sm.settings_changed.connect(self._on_setting)
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(500)
+        self._save_timer.timeout.connect(self._save_geometry)
+        self._restore_geometry()
+        self._apply_on_top(self.sm.settings.gui.always_on_top)
+
+    # ----- pages, tray and pop-up ----------------------------------------------------------------
+
+    def show_page(self, index: int) -> None:
+        """Switch to a page.
+
+        Args:
+            index (int): Page index (see PAGES).
+
+        Returns:
+            None
+
+        """
+        self.stack.setCurrentIndex(index)
+        self.sidebar.set_current(index)
+
+    def _make_tray(self) -> QSystemTrayIcon | None:
+        """Create the tray icon and its menu.
+
+        Returns:
+            QSystemTrayIcon | None: The tray icon, or None without a system tray.
+
+        """
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return None
+        tray = QSystemTrayIcon(app_icon(), self)
+        tray.setToolTip("PoEMarcut")
+        menu = QMenu()
+        show = QAction("Show PoEMarcut", menu)
+        show.triggered.connect(self.restore)
+        hotkeys = QAction("Hotkeys on", menu)
+        hotkeys.setCheckable(True)
+        hotkeys.setChecked(self.c.hotkeys_enabled)
+        hotkeys.toggled.connect(lambda on: self.c.set_hotkeys(enabled=on))
+        self.c.hotkeys_changed.connect(lambda on: (hotkeys.blockSignals(True), hotkeys.setChecked(on), hotkeys.blockSignals(False)))  # noqa: FBT003
+        quit_action = QAction("Quit", menu)
+        quit_action.triggered.connect(self.quit)
+        menu.addAction(show)
+        menu.addAction(hotkeys)
+        menu.addSeparator()
+        menu.addAction(quit_action)
+        tray.setContextMenu(menu)
+        tray.activated.connect(lambda reason: self.restore() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self._tray_menu = menu
+        tray.show()
+        return tray
+
+    def _on_event(self, event: HotkeyEvent) -> None:
+        """Show a pop-up for a hotkey event.
+
+        Args:
+            event (HotkeyEvent): What happened.
+
+        Returns:
+            None
+
+        """
+        if not self.sm.settings.gui.show_toast or event.kind == "copied":
+            return
+        self.toast.show_event(event)
+
+    def _on_setting(self, field: str, value: object) -> None:
+        """Apply window settings.
+
+        Args:
+            field (str): "section.field".
+            value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if field == "gui.always_on_top":
+            self._apply_on_top(bool(value))
+
+    def _apply_on_top(self, on_top: bool) -> None:  # noqa: FBT001
+        """Keep the window above others, or not.
+
+        Args:
+            on_top (bool): Desired state.
+
+        Returns:
+            None
+
+        """
+        if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == on_top:
+            return
+        visible = self.isVisible()
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, on_top)
+        if visible:
+            self.show()
+
+    # ----- show, hide and quit -------------------------------------------------------------------
+
+    def minimize(self) -> None:
+        """Minimize to the taskbar, or hide in the tray if that's on.
+
+        Returns:
+            None
+
+        """
+        if self.sm.settings.gui.minimize_to_tray and self.tray is not None:
+            self.hide()
+        else:
+            self.showMinimized()
+
+    def restore(self) -> None:
+        """Show and focus the window.
+
+        Returns:
+            None
+
+        """
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit(self) -> None:
+        """Save, stop the hotkeys and quit.
+
+        Returns:
+            None
+
+        """
+        self._quitting = True
+        self._save_geometry()
+        self.toast.hide()
+        if self.tray is not None:
+            self.tray.hide()
+        self.c.shutdown()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def closeEvent(self, event: QCloseEvent | None) -> None:  # noqa: N802
+        """Quit when the window is closed (e.g. Alt+F4).
+
+        Args:
+            event (QCloseEvent | None): Close event.
+
+        Returns:
+            None
+
+        """
+        if not self._quitting:
+            self.quit()
+        if event is not None:
+            event.accept()
+
+    # ----- geometry ------------------------------------------------------------------------------
+
+    def _restore_geometry(self) -> None:
+        """Place the window where it was last time (on a visible screen).
+
+        Returns:
+            None
+
+        """
+        g = self.sm.settings.gui
+        width = max(g.size.width, MIN_SIZE.width()) + 2 * SHADOW
+        height = max(g.size.height, MIN_SIZE.height()) + 2 * SHADOW
+        rect = QRect(g.position.x - SHADOW, g.position.y - SHADOW, width, height)
+        screens = [s.availableGeometry() for s in QApplication.screens()]
+        if screens and not any(s.intersects(rect.adjusted(SHADOW + 40, SHADOW + 20, -SHADOW - 40, -SHADOW - 20)) for s in screens):
+            first = screens[0]
+            rect.moveCenter(first.center())
+        self.setGeometry(rect)
+
+    def _save_geometry(self) -> None:
+        """Save the window position and size.
+
+        Returns:
+            None
+
+        """
+        if self.isMinimized() or not self.isVisible():
+            return
+        g = self.geometry()
+        gui = self.sm.settings.gui
+        position = settings.WindowPosition(x=g.x() + SHADOW, y=g.y() + SHADOW)
+        size = settings.WindowSize(width=g.width() - 2 * SHADOW, height=g.height() - 2 * SHADOW)
+        if position != gui.position or size != gui.size:
+            self.sm.update("gui", position=position, size=size)
+
+    def moveEvent(self, event: object) -> None:  # noqa: N802
+        """Save the position shortly after moving.
+
+        Args:
+            event (object): Move event.
+
+        Returns:
+            None
+
+        """
+        super().moveEvent(event)  # type: ignore[arg-type]
+        self._save_timer.start()
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802
+        """Save the size shortly after resizing.
+
+        Args:
+            event (object): Resize event.
+
+        Returns:
+            None
+
+        """
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        self._save_timer.start()
+
+    # ----- edge resizing -------------------------------------------------------------------------
+
+    def _edges_at(self, pos: QPoint) -> Qt.Edge | None:
+        """Return the window edges under a point in the shadow margin.
+
+        Args:
+            pos (QPoint): Point in window coordinates.
+
+        Returns:
+            Qt.Edge | None: Edges to resize, or None.
+
+        """
+        inner = self.rect().adjusted(SHADOW - RESIZE_BAND, SHADOW - RESIZE_BAND, RESIZE_BAND - SHADOW, RESIZE_BAND - SHADOW)
+        if not inner.contains(pos):
+            return None
+        edges = Qt.Edge(0)
+        if pos.x() <= SHADOW:
+            edges |= Qt.Edge.LeftEdge
+        elif pos.x() >= self.width() - SHADOW:
+            edges |= Qt.Edge.RightEdge
+        if pos.y() <= SHADOW:
+            edges |= Qt.Edge.TopEdge
+        elif pos.y() >= self.height() - SHADOW:
+            edges |= Qt.Edge.BottomEdge
+        return edges if edges != Qt.Edge(0) else None
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Show a resize cursor over the edges.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None:
+            return
+        edges = self._edges_at(event.position().toPoint())
+        cursors = {
+            Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor,
+            Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
+            Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor,
+            Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
+            Qt.Edge.LeftEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeFDiagCursor,
+            Qt.Edge.RightEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeFDiagCursor,
+            Qt.Edge.RightEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor,
+            Qt.Edge.LeftEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor,
+        }
+        self.setCursor(cursors.get(edges, Qt.CursorShape.ArrowCursor) if edges is not None else Qt.CursorShape.ArrowCursor)
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Start resizing from an edge.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        edges = self._edges_at(event.position().toPoint())
+        handle = self.windowHandle()
+        if edges is not None and handle is not None:
+            handle.startSystemResize(edges)
+
+    # ----- painting ------------------------------------------------------------------------------
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the shadow, the rounded window, its sheen, grain, edge light and the sidebar.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW)
+        for i in range(SHADOW, 0, -1):
+            alpha = int(4 + (SHADOW - i) * 0.9)
+            theme.rrect(p, r.adjusted(-i, -i + 4, i, i + 4).intersected(QRectF(self.rect())), CORNER + i, QColor(0, 0, 0, alpha))
+        path = QPainterPath()
+        path.addRoundedRect(r, CORNER, CORNER)
+        p.save()
+        p.setClipPath(path)
+        p.fillRect(r, WIN)
+        glow = QRadialGradient(QPointF(r.center().x(), r.top() - 40), r.width() * 0.75)
+        glow.setColorAt(0, QColor(255, 255, 255, 16))
+        glow.setColorAt(1, QColor(255, 255, 255, 0))
+        p.fillRect(r, QBrush(glow))
+        side = QRectF(r.left(), r.top() + TITLE_H, SIDEBAR_W, r.height() - TITLE_H)
+        p.fillRect(side, QColor(0, 0, 0, 70))
+        p.setOpacity(0.03)
+        p.drawTiledPixmap(r.toRect(), self._grain)
+        p.setOpacity(1)
+        p.restore()
+        p.setPen(QPen(HAIR, 1))
+        p.drawLine(QPointF(side.right() + 0.5, side.top()), QPointF(side.right() + 0.5, side.bottom()))
+        edge = QLinearGradient(0, r.top(), 0, r.bottom())
+        edge.setColorAt(0, QColor(255, 255, 255, 40))
+        edge.setColorAt(0.25, QColor(255, 255, 255, 14))
+        edge.setColorAt(1, QColor(255, 255, 255, 10))
+        p.setPen(QPen(QBrush(edge), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), CORNER, CORNER)
+        p.end()
+
+
+__all__ = ["MainWindow", "app_icon", "settings"]

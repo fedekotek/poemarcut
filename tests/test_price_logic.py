@@ -20,6 +20,7 @@ def reprice(  # noqa: PLR0913
     max_cut: int = 50,
     minimum: int | None = None,
     minimum_currency: str | None = None,
+    endings: str = "exact",
 ) -> tuple[int, str | None] | None:
     result = logic.choose_reprice(
         price=price,
@@ -30,6 +31,7 @@ def reprice(  # noqa: PLR0913
         switch_currency_above=switch_above,
         minimum_discount=minimum,
         minimum_discount_currency=minimum_currency,
+        price_endings=endings,
         get_exchange_rate=rate,
     )
     return None if result is None else (result.price, result.currency)
@@ -174,3 +176,75 @@ def test_acceptable_cut_range() -> None:
 def test_rejects_non_positive_price() -> None:
     with pytest.raises(ValueError, match="price must be > 0"):
         reprice(0, "chaos", ["chaos"])
+
+
+# ----- price endings ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("exact", "allowance", "expected"),
+    [
+        (90, 3.0, 89),  # crosses the leftmost digit
+        (100, 3.3, 99),
+        (1000, 33.0, 999),
+        (484, 16.1, 479),  # no hundreds within reach, so the tens
+        (1080, 36.0, 1079),
+        (10, 1.0, 9),
+        (94, 3.1, 94),  # no round number within 3%: unchanged
+        (99, 3.0, 99),  # already a charm price
+        (8, 1.0, 8),  # under 10: unchanged
+    ],
+)
+def test_charm_price(exact: int, allowance: float, expected: int) -> None:
+    assert logic.charm_price(exact, allowance) == expected
+
+
+@pytest.mark.parametrize(
+    ("exact", "allowance", "expected"),
+    [
+        (484, 16.1, 480),
+        (1080, 36.0, 1050),  # a multiple of 50 beats a multiple of 10
+        (1020, 36.0, 1000),
+        (90, 3.0, 90),
+        (94, 3.1, 94),
+        (512, 16.0, 500),
+        (7, 1.0, 7),
+    ],
+)
+def test_round_price(exact: int, allowance: float, expected: int) -> None:
+    assert logic.round_price(exact, allowance) == expected
+
+
+def test_ending_allowance_is_three_percent_or_one_unit() -> None:
+    assert logic.ending_allowance(538) == pytest.approx(16.14)
+    assert logic.ending_allowance(12) == 1.0
+
+
+def test_endings_never_raise_the_price() -> None:
+    for price in range(2, 400):
+        exact = reprice(price, "chaos", ["chaos"])
+        for endings in ("charm", "round"):
+            styled = reprice(price, "chaos", ["chaos"], endings=endings)
+            assert exact is not None
+            assert styled is not None
+            assert styled[0] <= exact[0], (price, endings)
+            assert exact[0] - styled[0] <= max(1, price * 0.03) + 1e-9, (price, endings)
+
+
+def test_endings_in_choose_reprice() -> None:
+    assert reprice(100, "chaos", ["chaos"], endings="charm") == (89, "chaos")
+    assert reprice(538, "exalted", ["exalted"], endings="charm") == (479, "exalted")
+    assert reprice(538, "exalted", ["exalted"], endings="round") == (480, "exalted")
+    assert reprice(96, "chaos", ["chaos"], endings="charm") == (86, "chaos")  # was 89 before: never round up
+
+
+def test_endings_apply_after_converting_currency() -> None:
+    # 1 chaos = 104.8 exalted: exact gives 94, which has no round number within 3%
+    assert reprice(1, "chaos", ["chaos", "exalted"], endings="round") == (94, "exalted")
+    # 11 chaos -> 10 exactly; charm takes 1 more unit (the 1-unit minimum allowance)
+    assert reprice(11, "chaos", ["chaos"], endings="charm") == (9, "chaos")
+
+
+def test_endings_respect_the_switch_threshold() -> None:
+    # 5 chaos -> 4 (20% cut, under the 25% switch); charm can't apply below 10
+    assert reprice(5, "chaos", ["chaos"], endings="charm") == (4, "chaos")

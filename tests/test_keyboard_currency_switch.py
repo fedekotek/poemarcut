@@ -42,15 +42,14 @@ class FakeGame:
 
         fake_settings = settings.PoEMSettings(
             keys=settings.KeySettings(),
-            logic=settings.LogicSettings(discount_percent=10, max_actual_discount=50),
-            currency=settings.CurrencySettings(
-                active_game=2,
-                poe2currencies={"divine": 1, "chaos": 30, "exalted": 240},
-            ),
+            logic=settings.LogicSettings(discount_percent=10, max_actual_discount=50, switch_currency_above=50),
+            currency=settings.CurrencySettings(currencies=["divine", "chaos", "exalted"]),
             gui=settings.GuiSettings(),
         )
         monkeypatch.setattr(settings, "settings_manager", SimpleNamespace(settings=fake_settings))
-        keyboard._last_price, keyboard._last_type = None, None
+        keyboard._last_price, keyboard._last_type, keyboard._last_item_name = None, None, None
+        self.events: list[keyboard.HotkeyEvent] = []
+        monkeypatch.setattr(keyboard, "_event_callback", self.events.append)
 
     def _copy(self, text: str) -> None:
         self.clipboard = text
@@ -74,7 +73,7 @@ class FakeGame:
             self.arrows.append(key)
 
     @staticmethod
-    def _rate(*, from_currency: str, to_currency: str, **_kwargs: object) -> float:
+    def _rate(_league: str, from_currency: str, to_currency: str, **_kwargs: object) -> float:
         return _VALUE_IN_EXALTED[from_currency] / _VALUE_IN_EXALTED[to_currency]
 
 
@@ -83,7 +82,7 @@ def _item(price: str) -> str:
 
 
 def _expected_arrows(from_currency: str, to_currency: str) -> list[str]:
-    order = list(constants.POE2_MERCHANT_CURRENCY_PREFIXES)
+    order = list(constants.MERCHANT_CURRENCIES)
     diff = order.index(to_currency) - order.index(from_currency)
     return ["down"] * diff if diff > 0 else ["up"] * -diff
 
@@ -91,7 +90,7 @@ def _expected_arrows(from_currency: str, to_currency: str) -> list[str]:
 @pytest.fixture(autouse=True)
 def _reset_state() -> Iterator[None]:
     yield
-    keyboard._last_price, keyboard._last_type = None, None
+    keyboard._last_price, keyboard._last_type, keyboard._last_item_name = None, None, None
 
 
 def test_f1_f2_f3_converts_divine_to_chaos(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,3 +177,39 @@ def test_f1_reads_clipboard_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert game.hotkeys == [("ctrl", "c")]
     assert game.clipboard_reads == 1
+
+
+def test_reprice_reports_event_for_gui(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("1 divine"), dialog_price="1")
+
+    keyboard.on_release(key=Key.f1)
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    kinds = [e.kind for e in game.events]
+    assert kinds == ["copied", "repriced"]
+    copied, repriced = game.events
+    assert (copied.item_name, copied.old_price, copied.old_currency) == ("Hate Corona", 1, "divine")
+    assert (repriced.new_price, repriced.new_currency) == (27, "chaos")
+    assert repriced.cut_percent == pytest.approx(10.0)
+
+
+def test_failed_copy_reports_a_clear_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text="", dialog_price="1")
+
+    keyboard.on_release(key=Key.f1)
+
+    assert [e.kind for e in game.events] == ["warning"]
+    assert "hover" in game.events[0].message.lower()
+
+
+def test_charm_endings_setting_reaches_f3(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("100 chaos"), dialog_price="100")
+    settings.settings_manager.settings.logic.price_endings = "charm"
+
+    keyboard.on_release(key=Key.f1)
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["89"]
+    assert game.arrows == []
