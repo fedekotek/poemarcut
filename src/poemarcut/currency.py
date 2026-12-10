@@ -4,15 +4,21 @@ poe.ninja repackages GGG's hourly currency exchange data. Prices are kept in mem
 cache file per league (see `poemarcut.paths`), and only downloaded again when they are over an
 hour old. If a download fails, the last saved prices are used and marked as such so the GUI can
 warn about them.
+
+Downloads run on the GUI's network worker. The hotkeys only read the prices held now
+(`cached_prices`), so a key press never waits on the network.
 """
 
+import contextlib
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 
@@ -29,7 +35,8 @@ ICON_CDN_URL = "https://web.poecdn.com"
 
 REFRESH_AFTER_S = S_IN_HOUR  # GGG updates the exchange data hourly
 OLD_AFTER_S = 3 * S_IN_HOUR  # prices older than this get a warning in the GUI
-RETRY_AFTER_FAILURE_S = 5 * 60  # don't retry a failed download on every key press
+RETRY_AFTER_FAILURE_S = 5 * 60  # don't retry a failed download on every refresh
+DOWNLOAD_WAIT_S = 30.0  # longest a second caller waits for a download another caller already started
 LOW_VOLUME_PRIMARY = 20.0  # traded volume, in the primary currency, below which a rate is flagged
 
 logger = logging.getLogger(__name__)
@@ -214,6 +221,43 @@ def parse_overview(league: str, data: object, fetched_at: float) -> PriceData | 
     )
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write a text file so a crash or a reader never sees it half written.
+
+    The text goes to a temporary file in the same folder, is flushed to disk, then replaces the file.
+    When Windows refuses the replace (PermissionError, e.g. an antivirus or another program has the
+    file open), the file is written in place instead.
+
+    Args:
+        path (Path): File to write.
+        text (str): Its new contents.
+
+    Returns:
+        None
+
+    Raises:
+        OSError: If the file can't be written at all.
+
+    """
+    tmp: Path | None = None
+    try:
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        tmp = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+        tmp = None
+    except PermissionError:
+        logger.warning("Could not replace %s in one step; writing it in place.", path)
+        path.write_text(text, encoding="utf-8")
+    finally:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+
+
 def _cache_file(league: str) -> Path:
     """Return the cache file for a league's prices.
 
@@ -229,7 +273,11 @@ def _cache_file(league: str) -> Path:
 
 
 class CurrencyStore:
-    """Thread-safe store of prices by league (the GUI and the hotkey worker both read it)."""
+    """Thread-safe store of prices by league (the GUI and the hotkey worker both read it).
+
+    The lock is only held to look at or change what is stored, never during a download, so
+    `cached` (the hotkeys) always answers at once, even while the network worker downloads.
+    """
 
     def __init__(self) -> None:
         """Create an empty store.
@@ -241,6 +289,7 @@ class CurrencyStore:
         self._lock = threading.Lock()
         self._by_league: dict[str, PriceData] = {}
         self._last_failure: dict[str, float] = {}
+        self._in_flight: dict[str, threading.Event] = {}  # league -> set when its running download ends
 
     def clear(self) -> None:
         """Forget prices held in memory (cache files are kept).
@@ -253,8 +302,42 @@ class CurrencyStore:
             self._by_league.clear()
             self._last_failure.clear()
 
+    def _held(self, league: str) -> PriceData | None:
+        """Return the prices held for a league, loading the cache file into memory the first time. Hold the lock.
+
+        Args:
+            league (str): League name.
+
+        Returns:
+            PriceData | None: The prices, or None if there are none in memory or in the cache file.
+
+        """
+        current = self._by_league.get(league)
+        if current is None:
+            current = self._read_cache(league)
+            if current is not None:
+                self._by_league[league] = current
+        return current
+
+    def cached(self, league: str) -> PriceData:
+        """Return the prices held now, old ones included, without downloading or waiting for a download.
+
+        Args:
+            league (str): League name.
+
+        Returns:
+            PriceData: The prices (empty, `has_prices` False, if there are none yet).
+
+        """
+        with self._lock:
+            return self._held(league) or PriceData(league=league)
+
     def get(self, league: str, *, update: bool = True, force: bool = False) -> PriceData:
         """Return prices for a league, downloading them if they are over an hour old.
+
+        The download runs outside the lock, so `cached` readers never wait for it. A caller that
+        wants a download while one is already running for the league waits for that one's result
+        instead of downloading again.
 
         Args:
             league (str): League name.
@@ -267,33 +350,51 @@ class CurrencyStore:
         """
         with self._lock:
             now = time.time()
-            current = self._by_league.get(league)
-            if current is None:
-                current = self._read_cache(league)
-                if current is not None:
-                    self._by_league[league] = current
+            current = self._held(league)
             fresh = current is not None and current.has_prices and (current.age_seconds(now) or 0) < REFRESH_AFTER_S
             if not force and (fresh or not update):
                 return current or PriceData(league=league)
             if not force and now - self._last_failure.get(league, 0.0) < RETRY_AFTER_FAILURE_S:
                 return current or PriceData(league=league, fetch_failed=True)
+            running = self._in_flight.get(league)
+            done = threading.Event()
+            if running is None:
+                self._in_flight[league] = done
+        if running is not None:
+            running.wait(DOWNLOAD_WAIT_S)
+            with self._lock:
+                return self._held(league) or PriceData(league=league, fetch_failed=True)
+        downloaded: PriceData | None = None
+        try:
             downloaded = self._download(league)
-            if downloaded is not None:
-                self._by_league[league] = downloaded
-                self._last_failure.pop(league, None)
-                return downloaded
-            self._last_failure[league] = now
-            fallback = PriceData(league=league) if current is None else current
-            fallback = PriceData(
-                league=league,
-                primary=fallback.primary,
-                currencies=fallback.currencies,
-                core=fallback.core,
-                fetched_at=fallback.fetched_at,
-                fetch_failed=True,
-            )
-            self._by_league[league] = fallback
-            return fallback
+        finally:
+            with self._lock:
+                if self._in_flight.get(league) is done:
+                    del self._in_flight[league]
+                result = self._store_download(league, downloaded, now)
+            done.set()
+        return result
+
+    def _store_download(self, league: str, downloaded: PriceData | None, attempted_at: float) -> PriceData:
+        """Keep a download's result: the new prices, or the old ones marked as failed to update. Hold the lock.
+
+        Args:
+            league (str): League name.
+            downloaded (PriceData | None): The downloaded prices, or None if the download failed.
+            attempted_at (float): Unix time the download started, so a failure isn't retried at once.
+
+        Returns:
+            PriceData: What is held for the league now.
+
+        """
+        if downloaded is not None:
+            self._by_league[league] = downloaded
+            self._last_failure.pop(league, None)
+            return downloaded
+        self._last_failure[league] = attempted_at
+        fallback = replace(self._held(league) or PriceData(league=league), fetch_failed=True)
+        self._by_league[league] = fallback
+        return fallback
 
     @staticmethod
     def _read_cache(league: str) -> PriceData | None:
@@ -347,7 +448,7 @@ class CurrencyStore:
             return None
         path = _cache_file(league)
         try:
-            path.write_text(json.dumps(data), encoding="utf-8")
+            _write_text_atomic(path, json.dumps(data))
         except OSError:
             logger.exception("Could not write price cache %s", path)
         return prices
@@ -368,20 +469,17 @@ def get_prices(league: str, *, autoupdate: bool = True, force: bool = False) -> 
     return store.get(league, update=autoupdate, force=force)
 
 
-def get_exchange_rate(league: str, from_currency: str, to_currency: str, *, autoupdate: bool = True) -> float:
-    """Return how many `to_currency` one `from_currency` is worth in a league.
+def cached_prices(league: str) -> PriceData:
+    """Return the prices held now for a league, never downloading (what a hotkey press uses).
 
     Args:
         league (str): League name.
-        from_currency (str): Currency id to convert from.
-        to_currency (str): Currency id to convert to.
-        autoupdate (bool): Allow downloading when the prices are over an hour old.
 
     Returns:
-        float: Units of `to_currency` per one `from_currency`.
+        PriceData: The prices, possibly old or empty (see `CurrencyStore.cached`).
 
     """
-    return get_prices(league, autoupdate=autoupdate).rate(from_currency, to_currency)
+    return store.cached(league)
 
 
 _current_leagues: set[str] = set()  # leagues poe.ninja lists as running now, from the last get_leagues()

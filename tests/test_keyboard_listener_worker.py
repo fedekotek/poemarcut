@@ -54,7 +54,7 @@ def test_callback_returns_before_slow_handler_finishes(
         return True
 
     monkeypatch.setattr(keyboard, "on_release", slow_on_release)
-    manager.start(blocking=False)
+    manager.start()
     callback = FakeListener.instances[-1].on_release
 
     start = time.monotonic()
@@ -71,7 +71,7 @@ def test_stop_key_stops_listener_and_notifies(
 ) -> None:
     stopped = threading.Event()
     monkeypatch.setattr(keyboard, "on_release", lambda key: False)  # noqa: ARG005
-    manager.start(blocking=False, on_stop=stopped.set)
+    manager.start(on_stop=stopped.set)
     listener = FakeListener.instances[-1]
 
     assert listener.on_release(Key.f6) is True

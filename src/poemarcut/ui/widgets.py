@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import constants, currency, keyboard
+from poemarcut import constants, currency, hotkeys, keyboard
 from poemarcut.ui import theme
 from poemarcut.ui.theme import HAIR, HAIR2, INK, INK2, INK3, font, hline, rrect
 
@@ -222,7 +222,7 @@ def key_label(key_str: str) -> str:
         str: Label such as "F3" or "A".
 
     """
-    return key_str.upper() if len(key_str) <= 3 else key_str.replace("_", " ").title()  # noqa: PLR2004
+    return hotkeys.key_label(key_str)
 
 
 class PointerTip(QWidget):

@@ -7,6 +7,7 @@ thread of its own; results come back to the GUI thread through Qt signals.
 import logging
 import re
 import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,9 +17,10 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from poemarcut import currency, focus, keyboard, logic, settings, update
 from poemarcut.currency import PriceData
 from poemarcut.history import Entry, History
+from poemarcut.hotkeys import key_label
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui.fmt import clock, fmt_age
-from poemarcut.ui.widgets import IconStore, key_label
+from poemarcut.ui.widgets import IconStore
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,7 @@ DEFAULT_LEAGUE = "Standard"
 NON_CHALLENGE_WORDS = frozenset({"standard", "hardcore", "hc", "ssf", "ruthless"})
 VALUE_UNIT = "divine"  # history values are stored in divines
 GAME_CHECK_MS = 5000  # how often to look for a running PoE2 client, for the sidebar's status
+PRICE_CHECK_MS = 60_000  # how often to check whether the prices are older than currency.REFRESH_AFTER_S
 UPDATE_PROGRESS_STEP = 512 * 1024  # report download progress about every half megabyte
 UPDATE_DOWNLOAD_FAILED = "Couldn't download the update. Opening the release page instead."
 UPDATE_INSTALL_FAILED = "Couldn't start the update. Opening the release page instead."
@@ -132,6 +135,14 @@ class Controller(QObject):
         self._game_timer = QTimer(self)
         self._game_timer.setInterval(GAME_CHECK_MS)
         self._game_timer.timeout.connect(self.check_game)
+        # Downloads new prices from poe.ninja once they are an hour old, so the previews and F3 (which
+        # never downloads, it reads currency.store) use the same, current rates. This only does network
+        # work on the network worker; it never touches the game, so it isn't a game action under GGG's
+        # third-party policy.
+        self._price_timer = QTimer(self)
+        self._price_timer.setInterval(PRICE_CHECK_MS)
+        self._price_timer.timeout.connect(self.refresh_prices_if_due)
+        self._last_auto_refresh: float | None = None  # time.monotonic() of the last automatic refresh
         self.downloading_update = False
         self.update_download_bytes: tuple[int, int] = (0, 0)  # downloaded, total
         self.restarting_for_update = False
@@ -169,6 +180,8 @@ class Controller(QObject):
             self.refresh_prices()
             self.refresh_leagues()
             self.check_update()
+            self._last_auto_refresh = time.monotonic()  # the refresh above counts as the first automatic one
+            self._price_timer.start()
         if hotkeys:
             self.set_hotkeys(enabled=True)
         self.check_game()
@@ -182,6 +195,7 @@ class Controller(QObject):
 
         """
         self._game_timer.stop()
+        self._price_timer.stop()
         if self.hotkeys_enabled:
             keyboard.stop_listener()
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -242,6 +256,31 @@ class Controller(QObject):
             self._prices_loaded.emit(data, force)
 
         self._executor.submit(work)
+
+    def refresh_prices_if_due(self, now: float | None = None) -> bool:
+        """Refresh prices in the background when automatic updates are on and the prices are an hour old.
+
+        The price timer calls this. A failed download is tried again `currency.RETRY_AFTER_FAILURE_S`
+        later at the earliest, so a lost connection doesn't reload the pages every minute.
+
+        Args:
+            now (float | None): `time.monotonic()` value to use (tests); defaults to the clock.
+
+        Returns:
+            bool: True if a refresh was started.
+
+        """
+        if not self.settings_manager.settings.currency.autoupdate or self.refreshing:
+            return False
+        age = self.prices.age_seconds()
+        if age is not None and age < currency.REFRESH_AFTER_S:
+            return False
+        clock_now = time.monotonic() if now is None else now
+        if self._last_auto_refresh is not None and clock_now - self._last_auto_refresh < currency.RETRY_AFTER_FAILURE_S:
+            return False
+        self._last_auto_refresh = clock_now
+        self.refresh_prices()
+        return True
 
     def _on_prices_loaded(self, data: PriceData, manual: bool = False) -> None:  # noqa: FBT001, FBT002
         """Apply prices that finished loading.
@@ -359,24 +398,15 @@ class Controller(QObject):
 
         """
         s = self.settings_manager.settings
-        allowed = list(s.currency.currencies) if currencies is None else currencies
-
-        def rate(*, from_currency: str, to_currency: str) -> float:
-            return self.prices.rate(from_currency, to_currency)
-
-        return logic.choose_reprice(
+        # The same call F3 makes (keyboard._handle_calc_price), with the same prices from currency.store.
+        return logic.reprice_with(
+            s.logic,
             price=price,
-            currency=currency_id if currency_id in allowed else None,
-            currencies=allowed,
-            discount_percent=s.logic.discount_percent,
-            max_actual_discount=s.logic.max_actual_discount,
-            switch_currency_above=s.logic.switch_currency_above,
-            minimum_discount=s.logic.minimum_discount if use_minimum else None,
-            minimum_discount_currency=s.logic.minimum_discount_currency,
-            price_endings=s.logic.price_endings,
-            price_floor=s.logic.price_floor if use_floor else None,
-            price_floor_currency=s.logic.price_floor_currency,
-            get_exchange_rate=rate,
+            currency=currency_id,
+            currencies=list(s.currency.currencies) if currencies is None else currencies,
+            rate=self.prices.rate,
+            use_minimum=use_minimum,
+            use_floor=use_floor,
         )
 
     # ----- leagues and updates -------------------------------------------------------------------
@@ -619,7 +649,6 @@ class Controller(QObject):
         if enabled:
             try:
                 listener = keyboard.start_listener(
-                    blocking=False,
                     on_stop=self._listener_stopped.emit,
                     on_event=self._event_from_worker.emit,
                 )

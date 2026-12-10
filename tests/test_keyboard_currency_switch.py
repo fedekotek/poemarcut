@@ -5,16 +5,24 @@ price text once the price dialog is open), right-click opens the dialog, and up/
 arrow presses move the currency dropdown.
 """
 
+import time
 from collections.abc import Iterator
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from pynput.keyboard import Key
 
-from poemarcut import constants, keyboard, settings
+from poemarcut import constants, currency, keyboard, settings
 
 # Fake PoE2 exchange: 1 divine = 30 chaos, 1 chaos = 8 exalted.
 _VALUE_IN_EXALTED = {"divine": 240.0, "chaos": 8.0, "exalted": 1.0}
+
+
+def fake_prices(values: dict[str, float] | None = None) -> currency.PriceData:
+    """Prices as the store would hold them, valued in exalted orbs."""
+    values = _VALUE_IN_EXALTED if values is None else values
+    infos = {cid: currency.CurrencyInfo(id=cid, name=cid, value=v) for cid, v in values.items()}
+    return currency.PriceData(league="Standard", primary="exalted", currencies=MappingProxyType(infos), fetched_at=time.time())
 
 
 class FakeGame:
@@ -26,6 +34,7 @@ class FakeGame:
         self.clipboard = ""
         self.pasted: list[str] = []
         self.arrows: list[str] = []
+        self.presses: list[str] = []  # every key pyautogui.press sent (tab, arrows, enter)
         self.hotkeys: list[tuple[str, ...]] = []
         self.clipboard_reads = 0
 
@@ -38,7 +47,9 @@ class FakeGame:
         monkeypatch.setattr(keyboard.pyautogui, "rightClick", self._right_click)
         monkeypatch.setattr(keyboard.pyautogui, "press", self._press)
         monkeypatch.setattr(keyboard.pyautogui, "write", lambda *_a, **_k: None)
-        monkeypatch.setattr(keyboard.currency, "get_exchange_rate", self._rate)
+        self.prices = fake_prices()
+        self.price_snapshots = 0  # F3 takes one snapshot of the prices per press, and never downloads
+        monkeypatch.setattr(keyboard.currency, "cached_prices", self._cached_prices)
 
         fake_settings = settings.PoEMSettings(
             keys=settings.KeySettings(),
@@ -69,12 +80,13 @@ class FakeGame:
         self.dialog_open = True
 
     def _press(self, key: str) -> None:
+        self.presses.append(key)
         if key in {"up", "down"}:
             self.arrows.append(key)
 
-    @staticmethod
-    def _rate(_league: str, from_currency: str, to_currency: str, **_kwargs: object) -> float:
-        return _VALUE_IN_EXALTED[from_currency] / _VALUE_IN_EXALTED[to_currency]
+    def _cached_prices(self, _league: str) -> currency.PriceData:
+        self.price_snapshots += 1
+        return self.prices
 
 
 def _item(price: str) -> str:

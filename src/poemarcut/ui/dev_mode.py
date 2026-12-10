@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
+from poemarcut.hotkeys import key_label
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.theme import AMBER, HAIR2, INK, INK2, INK3, font
@@ -441,10 +442,10 @@ class DevModePanel(Panel):
         """Return the one-key reprice key for texts, e.g. "F5".
 
         Returns:
-            str: The key in upper case.
+            str: The key as it is shown everywhere else (see `hotkeys.key_label`).
 
         """
-        return str(self.sm.settings.keys.combo_key).upper()
+        return key_label(str(self.sm.settings.keys.combo_key))
 
     def _on_toggled(self, on: bool) -> None:  # noqa: FBT001
         """Turn developer mode off at once, or ask before turning it on.

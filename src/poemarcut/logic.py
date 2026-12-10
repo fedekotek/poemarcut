@@ -1,12 +1,17 @@
 """Pure pricing logic used by the calculate-price hotkey.
 
 Choosing the new price (discount, currency conversion and the price floor) lives here so it
-can be unit-tested independently of keyboard interactions and side effects.
+can be unit-tested independently of keyboard interactions and side effects. `reprice_with` is
+the one entry point F3 and the window's previews share.
 """
 
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from poemarcut.settings import PricingSettings
 
 _EPS = 1e-9
 _RATE_ERRORS = (LookupError, KeyError, ValueError, TypeError, ZeroDivisionError)
@@ -504,3 +509,51 @@ def choose_reprice(  # noqa: PLR0913
         return chosen
     clamped = _clamp_to_floor(chosen, price, candidates, floor)
     return stop if clamped is None else clamped
+
+
+def reprice_with(  # noqa: PLR0913
+    pricing: "PricingSettings",
+    *,
+    price: int,
+    currency: str | None,
+    currencies: Sequence[str],
+    rate: Callable[..., float],
+    use_minimum: bool = True,
+    use_floor: bool = True,
+) -> Reprice | FloorStop | None:
+    """Choose the new price with the user's pricing settings: the one call F3 and the previews share.
+
+    Every pricing setting is passed to `choose_reprice` here and only here, so "Try a price", the
+    ladder and F3 can't disagree when a setting is added. The item's currency is only used when it
+    is in `currencies`: the price dialog's dropdown moves relative to the current currency, so an
+    unknown one is never guessed and the price is only discounted in place.
+
+    Args:
+        pricing (PricingSettings): The Pricing page's settings (`LogicSettings` works too).
+        price (int): The item's current whole-number price (must be positive).
+        currency (str | None): The item's currency, or None when unknown.
+        currencies (Sequence[str]): Currencies the user lets F3 price in.
+        rate (Callable[..., float]): Rate lookup taking `from_currency` and `to_currency` keywords and
+            returning units of `to_currency` per one `from_currency`; it may raise when a rate is missing.
+        use_minimum (bool): Apply the minimum discount (False to show the other settings on their own).
+        use_floor (bool): Apply the price floor.
+
+    Returns:
+        Reprice | FloorStop | None: As `choose_reprice` returns.
+
+    """
+    allowed = list(currencies)
+    return choose_reprice(
+        price=price,
+        currency=currency if currency in allowed else None,
+        currencies=allowed,
+        discount_percent=pricing.discount_percent,
+        max_actual_discount=pricing.max_actual_discount,
+        switch_currency_above=pricing.switch_currency_above,
+        minimum_discount=pricing.minimum_discount if use_minimum else None,
+        minimum_discount_currency=pricing.minimum_discount_currency,
+        price_endings=pricing.price_endings,
+        price_floor=pricing.price_floor if use_floor else None,
+        price_floor_currency=pricing.price_floor_currency,
+        get_exchange_rate=rate,
+    )
