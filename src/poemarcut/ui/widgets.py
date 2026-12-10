@@ -1011,7 +1011,7 @@ class HotkeyField(QPushButton):
             None
 
         """
-        self.setText("Press a key…" if self._listening else key_label(self._key))
+        self.setText("Press a key…" if self._listening else key_label(self._key) or "Not set")
 
     def _start(self) -> None:
         """Start listening for the next key press.

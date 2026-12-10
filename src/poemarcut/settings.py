@@ -5,7 +5,9 @@ Settings are pydantic models persisted to ``settings.yaml`` in the app data fold
 section falls back to its defaults, so a hand-edited file never stops the app starting.
 """
 
+import json
 import logging
+from pathlib import Path
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -58,6 +60,10 @@ class KeySettings(BaseModel):
         default="f5",
         description="Developer mode only: copies the item, opens its price dialog and reprices it in one press",
     )
+    show_window_key: str = Field(
+        default="",
+        description="Brings the PoEMarcut window to the front, from anywhere (not a game action). Off if empty",
+    )
 
     @field_validator("copyitem_key", "rightclick_key", "calcprice_key", "enter_key", "stop_key")
     @classmethod
@@ -80,8 +86,8 @@ class KeySettings(BaseModel):
         return key
 
 
-class LogicSettings(BaseModel):
-    """How F3 works out the new price."""
+class PricingSettings(BaseModel):
+    """The Pricing page: how F3 works out the new price. Kept for each league with separate settings per league."""
 
     discount_percent: int = Field(
         default=10,
@@ -117,6 +123,11 @@ class LogicSettings(BaseModel):
         default="exact",
         description="exact: the price closest to the cut. charm: prefer prices just below a round number (89, 199). round: prefer round numbers (90, 480)",
     )
+
+
+class LogicSettings(PricingSettings):
+    """How F3 works out the new price, and how the reprice keys behave."""
+
     enter_after_calcprice: bool = Field(
         default=True,
         description="Press Enter after pasting the new price, so F3 also confirms it",
@@ -172,6 +183,57 @@ class GuiSettings(BaseModel):
     accent: Literal["mono", "gold"] = Field(default="mono", description="Colour of buttons, switches and the selected page: mono or gold")
 
 
+def known_currencies(value: list[str]) -> list[str]:
+    """Keep known merchant currencies only, without duplicates.
+
+    Args:
+        value (list[str]): Currency ids from the settings file.
+
+    Returns:
+        list[str]: Known ids in their original order.
+
+    Raises:
+        ValueError: If no known currency remains.
+
+    """
+    known: list[str] = []
+    for cur in value:
+        cur_id = str(cur).lower()
+        if cur_id not in constants.MERCHANT_CURRENCIES:
+            logger.warning("Ignoring unknown currency %r in settings", cur)
+            continue
+        if cur_id not in known:
+            known.append(cur_id)
+    if not known:
+        msg = "currencies must contain at least one known merchant currency"
+        raise ValueError(msg)
+    return known
+
+
+class LeagueProfile(BaseModel):
+    """The Pricing page and currency list saved for one league (with separate settings per league on)."""
+
+    pricing: PricingSettings = Field(default_factory=PricingSettings, description="The Pricing page's settings for this league")
+    currencies: list[str] = Field(
+        default_factory=lambda: ["divine", "chaos", "exalted"],
+        description="Currencies F3 may price in for this league",
+    )
+
+    @field_validator("currencies")
+    @classmethod
+    def validate_currencies(cls, value: list[str]) -> list[str]:
+        """Keep known merchant currencies only, without duplicates.
+
+        Args:
+            value (list[str]): Currency ids from the settings file.
+
+        Returns:
+            list[str]: Known ids in their original order.
+
+        """
+        return known_currencies(value)
+
+
 class CurrencySettings(BaseModel):
     """Which league's prices to use and which currencies F3 may convert into."""
 
@@ -186,6 +248,14 @@ class CurrencySettings(BaseModel):
         default_factory=lambda: ["divine", "chaos", "exalted"],
         description="Currencies F3 may price in. Order doesn't matter: they're sorted by live value",
     )
+    separate_league_settings: bool = Field(
+        default=False,
+        description="Remember the Pricing settings and the currency list for each league; switching league loads that league's",
+    )
+    league_profiles: dict[str, LeagueProfile] = Field(
+        default_factory=dict,
+        description="Pricing settings and currencies saved per league while separate_league_settings is on",
+    )
 
     @field_validator("currencies")
     @classmethod
@@ -198,22 +268,8 @@ class CurrencySettings(BaseModel):
         Returns:
             list[str]: Known ids in their original order.
 
-        Raises:
-            ValueError: If no known currency remains.
-
         """
-        known: list[str] = []
-        for cur in value:
-            cur_id = str(cur).lower()
-            if cur_id not in constants.MERCHANT_CURRENCIES:
-                logger.warning("Ignoring unknown currency %r in settings", cur)
-                continue
-            if cur_id not in known:
-                known.append(cur_id)
-        if not known:
-            msg = "currencies must contain at least one known merchant currency"
-            raise ValueError(msg)
-        return known
+        return known_currencies(value)
 
     @model_validator(mode="after")
     def ensure_active_league_listed(self) -> "CurrencySettings":
@@ -314,11 +370,243 @@ def _load_section(name: str, model: type[BaseModel], raw_section: object) -> Bas
     return model(**current)
 
 
+# The Pricing page's settings; with separate settings per league they are kept for each league with the currency list.
+PRICING_FIELDS: tuple[str, ...] = tuple(PricingSettings.model_fields)
+
+
+def current_profile(current: PoEMSettings) -> LeagueProfile:
+    """Return the pricing settings and currency list in use, as a league profile.
+
+    Args:
+        current (PoEMSettings): Settings.
+
+    Returns:
+        LeagueProfile: Copy of the Pricing page's settings and the currency list.
+
+    """
+    pricing = PricingSettings(**{name: getattr(current.logic, name) for name in PRICING_FIELDS})
+    return LeagueProfile(pricing=pricing, currencies=list(current.currency.currencies))
+
+
+def with_league_profiles(old: PoEMSettings, new: PoEMSettings) -> tuple[PoEMSettings, bool | None]:
+    """Keep the Pricing settings and currency list per league while separate settings per league is on.
+
+    Turning it on saves the current ones for the current league; turning it off forgets the saved ones
+    and keeps the current ones for every league. Switching league saves the current ones under the old
+    league, then loads the new league's, or keeps the current ones (and saves them for it) if it has none.
+
+    Args:
+        old (PoEMSettings): Settings before the change.
+        new (PoEMSettings): Validated settings after the change.
+
+    Returns:
+        tuple[PoEMSettings, bool | None]: The settings to use, and for a league switch whether the new
+        league's saved settings were loaded (True) or the current ones kept (False); None for no switch.
+
+    """
+    cur = new.currency
+    if not cur.separate_league_settings:
+        if not cur.league_profiles:
+            return new, None
+        return new.model_copy(update={"currency": cur.model_copy(update={"league_profiles": {}})}), None
+    profiles = dict(cur.league_profiles)
+    current = current_profile(new)
+    was_on = old.currency.separate_league_settings
+    if was_on and old.currency.active_league == cur.active_league:
+        return new, None
+    if not was_on:  # just turned on
+        profiles[cur.active_league] = current
+        return new.model_copy(update={"currency": cur.model_copy(update={"league_profiles": profiles})}), None
+    profiles[old.currency.active_league] = current
+    saved = profiles.setdefault(cur.active_league, current)
+    logic = new.logic.model_copy(update=saved.pricing.model_dump())
+    currency = cur.model_copy(update={"currencies": list(saved.currencies), "league_profiles": profiles})
+    return new.model_copy(update={"logic": logic, "currency": currency}), saved is not current
+
+
+# What Export settings writes and Import settings reads: how you price and use the keys, nothing tied to one PC.
+# Left out on purpose, and kept as they are when a file is imported:
+# - logic.dev_mode: a file must never turn on the one-key reprice that breaks GGG's rules; it needs its warning.
+# - logic.price_delay, logic.combo_open_delay: tuned to how fast this PC and its game respond.
+# - currency.leagues, active_league, league_chosen: the league list is a cache and a friend may play another league;
+#   autoupdate, separate_league_settings and league_profiles belong to how this PC keeps prices and settings.
+# - gui.position, size, start_with_windows, start_minimized, guide_seen: this PC's screen and start-up.
+SHARED_FIELDS: dict[str, tuple[str, ...]] = {
+    "logic": (*PRICING_FIELDS, "enter_after_calcprice"),
+    "currency": ("currencies",),
+    "keys": tuple(KeySettings.model_fields),
+    "gui": ("always_on_top", "minimize_to_tray", "show_toast", "sounds"),
+}
+SHARED_MARKER = "poemarcut_settings"  # format version key at the top of an exported file
+SHARED_VERSION = 1
+SHARED_HEADER = "# PoEMarcut settings to share. Import them in PoEMarcut: Window, Settings file, Import.\n"
+
+
+class SharedSettingsError(ValueError):
+    """A settings file that can't be imported; the message says why, for the user."""
+
+
+def shared_settings(current: PoEMSettings) -> dict[str, Any]:
+    """Return the settings an export shares (see `SHARED_FIELDS`).
+
+    Args:
+        current (PoEMSettings): Settings to share.
+
+    Returns:
+        dict[str, Any]: A format marker, then the shared fields of each section.
+
+    """
+    data: dict[str, Any] = {SHARED_MARKER: SHARED_VERSION}
+    for section, fields in SHARED_FIELDS.items():
+        dumped = getattr(current, section).model_dump()
+        data[section] = {name: dumped[name] for name in fields}
+    return data
+
+
+def write_shared(path: Path, current: PoEMSettings) -> None:
+    """Save the shared settings to a file: JSON for a .json name, YAML otherwise.
+
+    Args:
+        path (Path): Target file.
+        current (PoEMSettings): Settings to share.
+
+    Returns:
+        None
+
+    """
+    data = shared_settings(current)
+    if path.suffix.lower() == ".json":
+        text = json.dumps(data, indent=2) + "\n"
+    else:
+        text = SHARED_HEADER + dump(data, sort_keys=False, Dumper=SafeDumper, allow_unicode=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _error_reason(section: str, error: ValidationError) -> str:
+    """Turn a validation error into a short reason for the user.
+
+    Args:
+        section (str): Settings section that failed.
+        error (ValidationError): The error.
+
+    Returns:
+        str: e.g. "discount_percent must be at most 99".
+
+    """
+    first = error.errors()[0]
+    name = ".".join(str(part) for part in first["loc"]) or section
+    ctx = first.get("ctx") or {}
+    kind = first["type"]
+    if kind in {"less_than_equal", "less_than"}:
+        return f"{name} must be at most {ctx.get('le', ctx.get('lt'))}"
+    if kind in {"greater_than_equal", "greater_than"}:
+        return f"{name} must be at least {ctx.get('ge', ctx.get('gt'))}"
+    if kind == "value_error":
+        return str(ctx.get("error", first["msg"]))
+    msg = str(first["msg"])
+    return f"{name}: {msg[:1].lower()}{msg[1:]}"
+
+
+def _check_shared(merged: dict[str, BaseModel]) -> None:
+    """Refuse settings that are valid one field at a time but don't work together.
+
+    Args:
+        merged (dict[str, BaseModel]): Every section, with the imported fields applied.
+
+    Returns:
+        None
+
+    Raises:
+        SharedSettingsError: If two hotkeys share a key, or the discount is above the largest cut or switch point.
+
+    """
+    bound = [str(v) for v in merged["keys"].model_dump().values() if v]
+    clash = next((v for v in bound if bound.count(v) > 1), None)
+    if clash is not None:
+        msg = f"{clash.upper()} is set for two hotkeys"
+        raise SharedSettingsError(msg)
+    logic = cast("LogicSettings", merged["logic"])
+    if logic.discount_percent > min(logic.max_actual_discount, logic.switch_currency_above):
+        msg = "the discount is above the largest cut or the switch point"
+        raise SharedSettingsError(msg)
+
+
+def _load_mapping(path: Path) -> dict[str, Any]:
+    """Read a YAML (or JSON) file that should hold a mapping.
+
+    Args:
+        path (Path): File to read.
+
+    Returns:
+        dict[str, Any]: The parsed mapping.
+
+    Raises:
+        SharedSettingsError: If the file can't be read or isn't a mapping.
+
+    """
+    try:
+        raw = load(path.read_text(encoding="utf-8"), Loader=SafeLoader)
+    except (OSError, UnicodeDecodeError) as e:
+        msg = "the file can't be read"
+        raise SharedSettingsError(msg) from e
+    except YAMLError as e:
+        msg = "it isn't a settings file"
+        raise SharedSettingsError(msg) from e
+    if not isinstance(raw, dict):
+        msg = "it isn't a settings file"
+        raise SharedSettingsError(msg)
+    return raw
+
+
+def read_shared(path: Path, current: PoEMSettings) -> dict[str, dict[str, Any]]:
+    """Read and check a settings file to import. Only the shared fields are taken (see `SHARED_FIELDS`).
+
+    A full ``settings.yaml`` works too: its machine-specific parts are skipped.
+
+    Args:
+        path (Path): File to read.
+        current (PoEMSettings): Settings in use, which the file's fields are checked against.
+
+    Returns:
+        dict[str, dict[str, Any]]: The fields to change, per section.
+
+    Raises:
+        SharedSettingsError: If the file can't be read, isn't settings, or has an invalid value.
+
+    """
+    raw = migrate_legacy(_load_mapping(path))
+    changes: dict[str, dict[str, Any]] = {}
+    for section, fields in SHARED_FIELDS.items():
+        given = raw.get(section)
+        if given is None:
+            continue
+        if not isinstance(given, dict):
+            msg = f"its {section} part isn't a list of settings"
+            raise SharedSettingsError(msg)
+        picked = {name: given[name] for name in fields if name in given}
+        if picked:
+            changes[section] = picked
+    if not changes:
+        msg = "it has no PoEMarcut settings in it"
+        raise SharedSettingsError(msg)
+    merged: dict[str, BaseModel] = {}
+    for section, model in _SECTIONS.items():
+        try:
+            merged[section] = model(**{**getattr(current, section).model_dump(), **changes.get(section, {})})
+        except ValidationError as e:
+            raise SharedSettingsError(_error_reason(section, e)) from e
+    _check_shared(merged)
+    return changes
+
+
 class SettingsManager(QObject):
     """Loads, saves and shares the application settings."""
 
     # emits ("section.field", new_value) when a setting changes
     settings_changed = pyqtSignal(str, object)
+    # emits (league, loaded) after a league switch with separate settings per league on: loaded is True when the
+    # league's saved pricing and currencies replaced the current ones, False when it keeps the current ones
+    league_profile_applied = pyqtSignal(str, bool)
 
     def __init__(self) -> None:
         """Load settings from the settings file (creating it with defaults if missing).
@@ -428,9 +716,10 @@ class SettingsManager(QObject):
 
         """
         old_dump = self._settings.model_dump()
-        self._settings = PoEMSettings(
+        validated = PoEMSettings(
             **{name: model(**getattr(new_settings, name).model_dump()) for name, model in _SECTIONS.items()},
         )
+        self._settings, loaded = with_league_profiles(self._settings, validated)
         self._persist_quietly(self._settings)
         new_dump = self._settings.model_dump()
         for category, fields in new_dump.items():
@@ -438,6 +727,8 @@ class SettingsManager(QObject):
             for field_name, new_val in fields.items():
                 if old_fields.get(field_name) != new_val:
                     self.settings_changed.emit(f"{category}.{field_name}", new_val)
+        if loaded is not None:
+            self.league_profile_applied.emit(self._settings.currency.active_league, loaded)
 
     def update(self, section: str, **changes: object) -> None:
         """Change some fields of one section and save.
@@ -462,6 +753,35 @@ class SettingsManager(QObject):
         parts = {name: getattr(current, name) for name in _SECTIONS}
         parts[section] = updated_section
         self.set_settings(PoEMSettings(**parts))
+
+    def export_shared(self, path: Path) -> None:
+        """Save the settings a friend can import (see `SHARED_FIELDS`) to a file.
+
+        Args:
+            path (Path): Target file (.yaml, or .json for JSON).
+
+        Returns:
+            None
+
+        """
+        write_shared(path, self._settings)
+
+    def import_shared(self, path: Path) -> None:
+        """Apply the shared settings in a file. A bad file raises `SharedSettingsError` and changes nothing.
+
+        Args:
+            path (Path): File to import.
+
+        Returns:
+            None
+
+        """
+        changes = read_shared(path, self._settings)
+        parts = {name: getattr(self._settings, name) for name in _SECTIONS}
+        for section, fields in changes.items():
+            parts[section] = _SECTIONS[section](**{**parts[section].model_dump(), **fields})
+        self.set_settings(PoEMSettings(**parts))
+        logger.info("Imported settings from %s: %s", path, {section: sorted(fields) for section, fields in changes.items()})
 
 
 # Module-level shared SettingsManager instance, so signals and state are centralized.

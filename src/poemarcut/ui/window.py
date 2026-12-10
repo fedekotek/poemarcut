@@ -19,6 +19,7 @@ from PyQt6.QtGui import (
     QCloseEvent,
     QColor,
     QFont,
+    QFontMetricsF,
     QIcon,
     QImage,
     QLinearGradient,
@@ -40,7 +41,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import settings, sound
+from poemarcut import focus, settings, sound
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
@@ -354,6 +355,7 @@ class Sidebar(QWidget):
         self.toggle.setToolTip("Turn the hotkeys on or off")
         self.toggle.toggled.connect(lambda on: controller.set_hotkeys(enabled=on))
         controller.hotkeys_changed.connect(self._on_hotkeys)
+        controller.game_running_changed.connect(lambda _running: self.update())
         controller.settings_manager.settings_changed.connect(
             lambda field, _v: self.update() if field.startswith("keys.") or field == "logic.dev_mode" else None
         )
@@ -536,11 +538,10 @@ class Sidebar(QWidget):
 
         card = self._card_rect()
         theme.rrect(p, card, 10, theme.tint(8), HAIR)
-        on = self.c.hotkeys_enabled
         dev = self.dev_mode_on()
-        accent = AMBER if dev else LIVE  # amber while one key breaks GGG's one-action rule
+        accent, glow = self.status_dot()
         dot = QPointF(card.left() + 16, card.top() + 18)
-        if on:
+        if glow:
             halo = QRadialGradient(dot, 7)
             halo.setColorAt(0, theme.with_alpha(accent, 110))
             halo.setColorAt(1, theme.with_alpha(accent, 0))
@@ -548,11 +549,17 @@ class Sidebar(QWidget):
             p.setBrush(QBrush(halo))
             p.drawEllipse(dot, 7, 7)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(accent if on else INK3)
+        p.setBrush(accent)
         p.drawEllipse(dot, 3, 3)
         title, sub = self.status_text()
-        theme.text(p, card.left() + 27, card.top() + 22, title, font(12.5, QFont.Weight.Medium), INK)
-        theme.text(p, card.left() + 27, card.top() + 38, sub, font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal), AMBER if dev else INK3)
+        left = card.left() + 27
+        room = max(0.0, self.toggle.geometry().left() - 8 - left)  # the text stops before the toggle
+        f_title = font(12.5, QFont.Weight.Medium)
+        f_sub = font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal)
+        title = QFontMetricsF(f_title).elidedText(title, Qt.TextElideMode.ElideRight, room)
+        sub = QFontMetricsF(f_sub).elidedText(sub, Qt.TextElideMode.ElideRight, room)
+        theme.text(p, left, card.top() + 22, title, f_title, INK)
+        theme.text(p, left, card.top() + 38, sub, f_sub, AMBER if dev else INK3)
         p.end()
 
     def status_text(self) -> tuple[str, str]:
@@ -565,9 +572,28 @@ class Sidebar(QWidget):
         if self.dev_mode_on():
             return "Hotkeys on", "Dev mode on"
         if self.c.hotkeys_enabled:
+            if not self.c.game_running:
+                return "Waiting for PoE2", "Hotkeys on"
             stop = self.c.key("stop_key")
             return "Hotkeys on", f"{stop} to pause" if stop else "Switch off to pause"
-        return "Hotkeys paused", "Switch on to resume"
+        return "Hotkeys paused", "Switch on to use"
+
+    def status_dot(self) -> tuple[QColor, bool]:
+        """Return the hotkey card's dot colour and whether it glows.
+
+        Returns:
+            tuple[QColor, bool]: Amber while developer mode is live (one key breaks GGG's one-action
+            rule), green while the hotkeys are on and the game runs, grey while waiting for the game
+            (lighter) or paused.
+
+        """
+        if self.dev_mode_on():
+            return AMBER, True
+        if not self.c.hotkeys_enabled:
+            return INK3, False
+        if not self.c.game_running:
+            return INK2, False
+        return LIVE, True
 
 
 class MainWindow(QWidget):
@@ -654,6 +680,7 @@ class MainWindow(QWidget):
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
+        controller.show_window_requested.connect(self.bring_to_front)
         self.sm.settings_changed.connect(self._on_setting)
 
         self._save_timer = QTimer(self)
@@ -854,10 +881,28 @@ class MainWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
-    def quit(self) -> None:
+    def bring_to_front(self) -> None:
+        """Show the window for the show window key: out of the tray or taskbar, raised and focused.
+
+        The key is pressed in another app (often the game), and Windows doesn't let a background app
+        take the focus on its own, so `focus.bring_to_front` helps on Windows.
+
+        Returns:
+            None
+
+        """
+        if self._quitting:
+            return
+        self.restore()
+        focus.bring_to_front(int(self.winId()))
+
+    def quit(self, *, summary: bool = True) -> None:
         """Save, stop the hotkeys and quit; after a session with reprices, sum it up for a moment first.
 
         Calling it again while quitting does nothing.
+
+        Args:
+            summary (bool): Show the session summary first (False when restarting for an update).
 
         Returns:
             None
@@ -873,7 +918,7 @@ class MainWindow(QWidget):
         area = self._summary_area()  # before hiding the tray icon, whose screen it uses
         if self.tray is not None:
             self.tray.hide()
-        if stats.session < 1:
+        if stats.session < 1 or not summary:
             self._finish_quit()
             return
         self.hide()

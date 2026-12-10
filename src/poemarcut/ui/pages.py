@@ -3,6 +3,7 @@
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -17,6 +18,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QScrollArea,
     QSizePolicy,
@@ -24,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import keyboard, logic, sound, startup
+from poemarcut import keyboard, logic, settings, sound, startup
 from poemarcut.history import Entry
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
@@ -845,6 +847,47 @@ class PricingPage(Page):
         self._save = save
         self._show_minimum()
         self._show_floor()
+        sm.settings_changed.connect(self._sync)
+
+    def _sync(self, field: str, _value: object) -> None:
+        """Show pricing settings changed elsewhere: another league's settings, or an imported file.
+
+        Args:
+            field (str): "section.field" that changed.
+            _value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if not field.startswith("logic.") or field.removeprefix("logic.") not in settings.PRICING_FIELDS:
+            return
+        lg = self.c.settings_manager.settings.logic
+        cut_boxes = ((self.discount, lg.discount_percent), (self.switch_above, lg.switch_currency_above), (self.max_cut, lg.max_actual_discount))
+        if any(box.value() != value for box, value in cut_boxes):
+            for box, value in cut_boxes:
+                box.blockSignals(True)  # noqa: FBT003
+                box.setRange(1, 99)  # the limits between the three come back below
+                box.setValue(value)
+                box.blockSignals(False)  # noqa: FBT003
+            self._limit_ranges()
+        for toggle, amount, combo, saved, saved_currency in (
+            (self.min_toggle, self.min_amount, self.min_currency, lg.minimum_discount, lg.minimum_discount_currency),
+            (self.floor_toggle, self.floor_amount, self.floor_currency, lg.price_floor, lg.price_floor_currency),
+        ):
+            toggle.set_checked_quietly(saved is not None)
+            if saved is not None and amount.value() != saved:
+                amount.blockSignals(True)  # noqa: FBT003
+                amount.setValue(saved)
+                amount.blockSignals(False)  # noqa: FBT003
+            if combo.current_currency() != saved_currency:
+                combo.blockSignals(True)  # noqa: FBT003
+                combo.setCurrentIndex(max(0, combo.findData(saved_currency)))
+                combo.blockSignals(False)  # noqa: FBT003
+        if self.endings.value() != lg.price_endings:
+            self.endings.set_value(lg.price_endings)
+        self._show_minimum()
+        self._show_floor()
 
     def _add_floor_rows(self, panel: Panel, floor: int | None, floor_currency: str) -> None:
         """Add the price floor switch and, indented under it, the floor amount and currency.
@@ -1180,6 +1223,12 @@ class CurrenciesPage(Page):
         league.add_row("League", "Prices and the order below come from poe.ninja for this league.", lcontrols)
         self.autoupdate = Toggle(checked=sm.settings.currency.autoupdate)
         league.add_row("Update prices automatically", "Download new prices when they're over an hour old.", self.autoupdate)
+        self.per_league = Toggle(checked=sm.settings.currency.separate_league_settings)
+        self.per_league_row = league.add_row(
+            "Separate settings for each league",
+            "Remember the Pricing settings and this currency list for each league. Switching league brings back that league's.",
+            self.per_league,
+        )
         self.league_panel = self.add(league)
 
         self.list_view = self.add(CurrencyListView(controller, self._remove))
@@ -1202,10 +1251,28 @@ class CurrenciesPage(Page):
         self.add_combo.currentIndexChanged.connect(self._update_add_hint)
         self.league_combo.currentIndexChanged.connect(self._on_league)
         self.autoupdate.toggled.connect(lambda v: sm.update("currency", autoupdate=v))
+        self.per_league.toggled.connect(lambda v: sm.update("currency", separate_league_settings=v))
+        sm.league_profile_applied.connect(self._on_league_profile)
         controller.prices_changed.connect(self._refresh)
         controller.leagues_changed.connect(lambda _l: self._fill_leagues())
         self._fill_leagues()
         self._refresh()
+
+    def _on_league_profile(self, league: str, loaded: bool) -> None:  # noqa: FBT001
+        """Say which settings a league switch left in use, with separate settings per league on.
+
+        Args:
+            league (str): The league switched to.
+            loaded (bool): Its saved settings were loaded (False: it starts with the current ones).
+
+        Returns:
+            None
+
+        """
+        if loaded:
+            self.c.notify.emit(f"Using your {league} pricing and currencies.", "ok")
+        else:
+            self.c.notify.emit(f"{league} starts with your current pricing and currencies.", "ok")
 
     def _fill_leagues(self) -> None:
         """Fill the league dropdown from settings.
@@ -1395,11 +1462,43 @@ class HotkeysPage(Page):
         note.setContentsMargins(4, 0, 4, 0)
         self.add(note)
         self.body.addSpacing(8)
+        self._add_show_window_key(sm)
         self.dev = DevModePanel(controller, lambda value: self._save(sm, "combo_key", value))
         self.fields["combo_key"] = self.dev.key_field  # clash checks and outside changes, like the other keys
         self.add(self.dev)
         self.finish()
         sm.settings_changed.connect(self._on_setting)
+
+    def _add_show_window_key(self, sm: object) -> None:
+        """Add the show window key: an app key, not a game key, so it gets its own panel and works anywhere.
+
+        Args:
+            sm (object): Settings manager.
+
+        Returns:
+            None
+
+        """
+        panel = Panel()
+        field = HotkeyField(sm.settings.keys.show_window_key)  # type: ignore[attr-defined]
+        field.captured.connect(lambda value: self._save(sm, "show_window_key", value))
+        self.clear_show_window = button("Clear", on_click=lambda: self._save(sm, "show_window_key", ""))
+        self.clear_show_window.setToolTip("Turn the show window key off")
+        controls = QWidget()
+        lay = QHBoxLayout(controls)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self.clear_show_window)
+        lay.addWidget(field)
+        self.rows["show_window_key"] = panel.add_row(
+            "Show PoEMarcut",
+            "Brings this window to the front from any app, the game included. Leave it unset if you don't need it.",
+            controls,
+        )
+        self.fields["show_window_key"] = field
+        self.clear_show_window.setVisible(bool(sm.settings.keys.show_window_key))  # type: ignore[attr-defined]
+        self.add(panel)
+        self.body.addSpacing(8)
 
     def _add_reprice_options(self, panel: Panel, confirms: bool, delay: float) -> None:  # noqa: FBT001
         """Add the reprice key's own options under it: confirm with Enter, and the paste delay.
@@ -1446,7 +1545,7 @@ class HotkeysPage(Page):
 
         """
         keys = sm.settings.keys.model_dump()  # type: ignore[attr-defined]
-        clash = next((n for n, v in keys.items() if v == value and n != name), None)
+        clash = next((n for n, v in keys.items() if v == value and n != name), None) if value else None
         if clash is not None:
             self.subtitle.setText(f"{value.upper()} is already used. Pick another key.")
             self.subtitle.set_color(DANGER)
@@ -1470,6 +1569,8 @@ class HotkeysPage(Page):
         section, _, name = field.partition(".")
         if section == "keys" and name in self.fields:
             self.fields[name].set_key(str(value))
+        if field == "keys.show_window_key":
+            self.clear_show_window.setVisible(bool(value))
         if field == "logic.enter_after_calcprice":
             self.enter_toggle.set_checked_quietly(bool(value))
         if field in {"logic.enter_after_calcprice", "keys.calcprice_key"}:
@@ -1519,6 +1620,7 @@ class WindowPage(Page):
 
         """
         super().__init__("Window", "How PoEMarcut behaves on your desktop.")
+        self.c = controller
         sm = controller.settings_manager
         g = sm.settings.gui
         behaviour = Panel()
@@ -1562,6 +1664,7 @@ class WindowPage(Page):
             self.sounds,
         )
         self.add(behaviour)
+        self._add_settings_file()
         self.finish()
 
         def save(**changes: object) -> None:
@@ -1574,6 +1677,7 @@ class WindowPage(Page):
         self.sounds.toggled.connect(self._on_sounds)
         self.autostart.toggled.connect(self._on_autostart)
         self._sm = sm
+        sm.settings_changed.connect(self._on_setting)
 
     def _on_sounds(self, enabled: bool) -> None:  # noqa: FBT001
         """Save the sounds switch, and play the copy click when it turns on so the volume can be checked.
@@ -1603,6 +1707,94 @@ class WindowPage(Page):
             self._sm.update("gui", start_with_windows=enabled)
         else:
             self.autostart.set_checked_quietly(not enabled)
+
+    def _on_setting(self, field: str, value: object) -> None:
+        """Show window choices changed elsewhere, e.g. by an imported settings file.
+
+        Args:
+            field (str): "section.field" that changed.
+            value (object): New value.
+
+        Returns:
+            None
+
+        """
+        toggles = {
+            "gui.always_on_top": self.on_top,
+            "gui.minimize_to_tray": self.to_tray,
+            "gui.start_minimized": self.start_min,
+            "gui.show_toast": self.toast,
+            "gui.sounds": self.sounds,
+        }
+        if field in toggles:
+            toggles[field].set_checked_quietly(bool(value))
+
+    def _add_settings_file(self) -> None:
+        """Add the panel that exports settings to a file a friend can import, and imports one.
+
+        Returns:
+            None
+
+        """
+        panel = Panel()
+        self.export_button = button("Export…", on_click=self._export_settings)
+        self.export_button.setToolTip("Save your settings to a file")
+        self.import_button = button("Import…", on_click=self._import_settings)
+        self.import_button.setToolTip("Load settings from a file, e.g. one a friend exported")
+        controls = QWidget()
+        lay = QHBoxLayout(controls)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self.export_button)
+        lay.addWidget(self.import_button)
+        self.rows["settings_file"] = panel.add_row(
+            "Settings file",
+            "Export your pricing, currency list, hotkeys and window choices to share with a friend, or import theirs. "
+            "Your league, delays, start-up and developer mode aren't included.",
+            controls,
+        )
+        self.add(panel)
+
+    def _export_settings(self) -> None:
+        """Ask where to save, then export the shareable settings.
+
+        Returns:
+            None
+
+        """
+        default = str(Path.home() / "poemarcut-settings.yaml")
+        name, _filter = QFileDialog.getSaveFileName(self, "Export settings", default, "Settings files (*.yaml *.json)")
+        if not name:
+            return
+        path = Path(name) if Path(name).suffix else Path(name).with_suffix(".yaml")
+        try:
+            self._sm.export_shared(path)
+        except OSError:
+            logger.exception("Couldn't export settings to %s.", path)
+            self.c.notify.emit(f"Couldn't save {path.name}.", "warn")
+            return
+        self.c.notify.emit(f"Settings saved to {path.name}.", "ok")
+
+    def _import_settings(self) -> None:
+        """Ask for a settings file and import it; a bad file is refused and changes nothing.
+
+        Returns:
+            None
+
+        """
+        name, _filter = QFileDialog.getOpenFileName(
+            self, "Import settings", str(Path.home()), "Settings files (*.yaml *.yml *.json);;All files (*)"
+        )
+        if not name:
+            return
+        path = Path(name)
+        try:
+            self._sm.import_shared(path)
+        except settings.SharedSettingsError as e:
+            logger.warning("Couldn't import settings from %s: %s", path, e)
+            self.c.notify.emit(f"Couldn't import {path.name}: {e}.", "warn")
+            return
+        self.c.notify.emit(f"Settings imported from {path.name}.", "ok")
 
 
 __all__ = [
