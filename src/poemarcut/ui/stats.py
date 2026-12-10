@@ -280,8 +280,8 @@ class StatsRow(QWidget):
             return
         _rect, centre, text = self._icons[index]
         r = round(self.ICON_R)
-        anchor = QRect(self.mapToGlobal(centre.toPoint()) - QPoint(r, r), QSize(2 * r + 1, 2 * r + 1))
-        self.tip.show_for(anchor, text)
+        anchor = QRect(centre.toPoint() - QPoint(r, r), QSize(2 * r + 1, 2 * r + 1))
+        self.tip.show_for(self, anchor, text)
 
     def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
         """Close the tip when the row is hidden (page switch, minimise).

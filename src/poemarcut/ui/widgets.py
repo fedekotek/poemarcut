@@ -22,7 +22,6 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
-    QGuiApplication,
     QIcon,
     QKeyEvent,
     QLinearGradient,
@@ -229,8 +228,10 @@ def key_label(key_str: str) -> str:
 class PointerTip(QWidget):
     """A tooltip with a small arrow pointing at the thing it explains.
 
-    It sits below its anchor (above it near the bottom of the screen), centred on it where the
-    screen allows, and the arrow always points at the anchor's centre.
+    It is drawn inside the app window (not as a separate window), so its rounded corners and
+    arrow blend with what is under them on every system. It sits below its anchor (above it near
+    the bottom of the window), centred on it where the window allows, and the arrow always points
+    at the anchor's centre.
     """
 
     ARROW = 6.0
@@ -239,23 +240,21 @@ class PointerTip(QWidget):
     PAD_Y = 8.0
     RADIUS = 7.0
     MAX_TEXT_W = 260.0
-    FILL = QColor("#18181b")
-    BORDER = QColor(255, 255, 255, 30)
+    FILL = QColor("#222226")
+    BORDER = QColor(255, 255, 255, 40)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the (hidden) tip.
 
         Args:
-            parent (QWidget | None): Owner; the tip is destroyed with it.
+            parent (QWidget | None): Initial owner; `show_for` moves the tip into the anchor's window.
 
         Returns:
             None
 
         """
-        flags = Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus
-        super().__init__(parent, flags)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        super().__init__(parent)
+        self.hide()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
         self.below = True
@@ -263,24 +262,31 @@ class PointerTip(QWidget):
         self._font = font(12.5)
         self._text_rect = QRectF()
 
-    def show_for(self, anchor: QRect, text: str) -> None:
+    def show_for(self, owner: QWidget, anchor: QRect, text: str) -> None:
         """Show `text` pointing at `anchor`.
 
         Args:
-            anchor (QRect): What the tip explains, in global (screen) coordinates.
+            owner (QWidget): Widget the anchor belongs to; the tip is shown in its window.
+            anchor (QRect): What the tip explains, in `owner`'s coordinates.
             text (str): Tip text; wraps at a comfortable width.
 
         Returns:
             None
 
         """
+        host = owner.window()
+        if self.parentWidget() is not host:
+            self.setParent(host)
+        anchor = QRect(owner.mapTo(host, anchor.topLeft()), anchor.size())
         self.text = text
         fm = QFontMetricsF(self._font)
         bounds = fm.boundingRect(QRectF(0, 0, self.MAX_TEXT_W, 10_000), Qt.TextFlag.TextWordWrap, text)
         w = round(bounds.width() + 2 * self.PAD_X) + 1
         h = round(bounds.height() + 2 * self.PAD_Y + self.ARROW) + 1
-        screen = QGuiApplication.screenAt(anchor.center()) or QGuiApplication.primaryScreen()
-        area = screen.availableGeometry() if screen is not None else QRect(0, 0, 10_000, 10_000)
+        layout = host.layout()
+        m = layout.contentsMargins() if layout is not None else None  # e.g. the window's shadow margin
+        area = host.rect().adjusted(m.left(), m.top(), -m.right(), -m.bottom()) if m is not None else host.rect()
+        area = area.adjusted(4, 4, -4, -4)
         self.below = anchor.bottom() + self.GAP + h <= area.bottom()
         cx = anchor.center().x() + (anchor.width() % 2) / 2
         x = round(min(max(cx - w / 2, area.left() + 4), area.right() - 4 - w))

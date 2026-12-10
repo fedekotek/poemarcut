@@ -8,7 +8,7 @@ from types import MappingProxyType
 import pytest
 from PyQt6.QtCore import QPointF
 from PyQt6.QtGui import QImage, QPainter
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QWidget
 
 from poemarcut import currency, history, settings
 from poemarcut.currency import CurrencyInfo, PriceData
@@ -279,8 +279,11 @@ def test_history_shows_value_given_up_in_divines(qapp: QApplication) -> None:  #
 
 
 def test_tile_info_is_a_tooltip_on_the_info_icon(qapp: QApplication) -> None:  # noqa: ARG001
+    host = QWidget()  # the tip is drawn inside the row's window
+    host.resize(640, 300)
     row = stats.StatsRow(lambda: [stats.Tile("Today", "6", "Reprices today."), stats.Tile("All time", "71")])
-    row.resize(600, row.height())
+    row.setParent(host)
+    row.setGeometry(20, 20, 600, row.height())
     img = QImage(row.size(), QImage.Format.Format_ARGB32)
     row.render(img)  # paint once so the icon positions are known
 
@@ -290,9 +293,11 @@ def test_tile_info_is_a_tooltip_on_the_info_icon(qapp: QApplication) -> None:  #
     assert row.info_at(QPointF(5, 5)) == ""
     assert row.height() < 80  # no caption line any more
 
-    row.show()
+    host.show()
     row.show_tip(0)
     assert row.tip.isVisible()
+    assert row.tip.parentWidget() is host
+    assert not row.tip.isWindow()
     assert row.tip.text == "Reprices today."
     tip = row.tip.arrow_tip()
     target = row.mapToGlobal(centre.toPoint())
@@ -301,6 +306,7 @@ def test_tile_info_is_a_tooltip_on_the_info_icon(qapp: QApplication) -> None:  #
 
     row.hide()
     assert not row.tip.isVisible()
+    host.deleteLater()
 
 
 # ----- hotkey names ------------------------------------------------------------------------------
