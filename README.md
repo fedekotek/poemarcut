@@ -10,11 +10,12 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 ## Usage
 1. Run `poemarcut.exe`. The GUI window will open. Configure settings to your liking.
 2. Hover your mouse cursor over an item in a merchant tab.
-3. Press `F2` (default) to read the item's current price and currency and open the item price dialog.
-4. Press `F3` (default) to adjust the price text downward by 10% (default) and close the dialog.
+3. Press `F1` (default) to copy the item's current price and currency.
+4. Press `F2` (default) or `right-click` to open the item price dialog.
+5. Press `F3` (default) to adjust the price text downward by 10% (default) and close the dialog.
    (F3 will change to the next-lowest configured currency when the current amount is 1 or max_discount is exceeded.)
 
-- If you open the price dialog with the mouse `right-click` instead of `F2`, press `F1` (default) first so the item's currency is known. Without it, prices are still reduced but never converted to another currency.
+- `F1` is needed for currency conversion: without it the item's currency is unknown, so prices are still reduced but never converted to another currency.
    
 Press `F6` (default) to disable hotkeys if desired. Hotkeys can be toggled from the GUI.
 
@@ -29,6 +30,8 @@ A list of currency conversions is also displayed per current poe.ninja economy d
 ## GGG TOS Compliance
 Completely [GGG TOS policy compliant](https://www.pathofexile.com/developer/docs#policy) and legal. The tool is a simple keyboard macro that only performs one 'server action' per key press, following the policy.
 You have to invoke each action of the tool on each item you want to reprice.
+
+This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 ## Installation / Running
 

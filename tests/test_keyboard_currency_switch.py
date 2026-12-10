@@ -26,12 +26,14 @@ class FakeGame:
         self.clipboard = ""
         self.pasted: list[str] = []
         self.arrows: list[str] = []
+        self.hotkeys: list[tuple[str, ...]] = []
+        self.clipboard_reads = 0
 
         monkeypatch.setattr(keyboard, "is_poe_game_window", lambda: True)
         monkeypatch.setattr(keyboard, "pydirectinput", None)
         monkeypatch.setattr(keyboard.time, "sleep", lambda _s: None)
         monkeypatch.setattr(keyboard.pyperclip, "copy", self._copy)
-        monkeypatch.setattr(keyboard.pyperclip, "paste", lambda: self.clipboard)
+        monkeypatch.setattr(keyboard.pyperclip, "paste", self._paste)
         monkeypatch.setattr(keyboard.pyautogui, "hotkey", self._hotkey)
         monkeypatch.setattr(keyboard.pyautogui, "rightClick", self._right_click)
         monkeypatch.setattr(keyboard.pyautogui, "press", self._press)
@@ -53,7 +55,12 @@ class FakeGame:
     def _copy(self, text: str) -> None:
         self.clipboard = text
 
+    def _paste(self) -> str:
+        self.clipboard_reads += 1
+        return self.clipboard
+
     def _hotkey(self, *keys: str) -> None:
+        self.hotkeys.append(keys)
         if keys == ("ctrl", "c"):
             self.clipboard = self.dialog_price if self.dialog_open else self.item_text
         elif keys == ("ctrl", "v"):
@@ -87,9 +94,10 @@ def _reset_state() -> Iterator[None]:
     keyboard._last_price, keyboard._last_type = None, None
 
 
-def test_f2_f3_converts_divine_to_chaos(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f1_f2_f3_converts_divine_to_chaos(monkeypatch: pytest.MonkeyPatch) -> None:
     game = FakeGame(monkeypatch, item_text=_item("1 divine"), dialog_price="1")
 
+    keyboard.on_release(key=Key.f1)
     keyboard.on_release(key=Key.f2)
     keyboard.on_release(key=Key.f3)
 
@@ -97,9 +105,10 @@ def test_f2_f3_converts_divine_to_chaos(monkeypatch: pytest.MonkeyPatch) -> None
     assert game.arrows == _expected_arrows("divine", "chaos")
 
 
-def test_f2_f3_converts_chaos_to_exalted(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f1_f2_f3_converts_chaos_to_exalted(monkeypatch: pytest.MonkeyPatch) -> None:
     game = FakeGame(monkeypatch, item_text=_item("1 chaos"), dialog_price="1")
 
+    keyboard.on_release(key=Key.f1)
     keyboard.on_release(key=Key.f2)
     keyboard.on_release(key=Key.f3)
 
@@ -107,10 +116,11 @@ def test_f2_f3_converts_chaos_to_exalted(monkeypatch: pytest.MonkeyPatch) -> Non
     assert game.arrows == _expected_arrows("chaos", "exalted")
 
 
-def test_f2_f3_at_lowest_currency_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_f1_f2_f3_at_lowest_currency_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression: 1 exalted used to become a 'divine to chaos' conversion and select Greater Exalted."""
     game = FakeGame(monkeypatch, item_text=_item("1 exalted"), dialog_price="1")
 
+    keyboard.on_release(key=Key.f1)
     keyboard.on_release(key=Key.f2)
     keyboard.on_release(key=Key.f3)
 
@@ -143,7 +153,28 @@ def test_failed_item_copy_does_not_reuse_stale_clipboard(monkeypatch: pytest.Mon
     game = FakeGame(monkeypatch, item_text="", dialog_price="1")
     game.clipboard = _item("1 divine")  # left over from an earlier copy of another item
 
-    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f1)
 
     assert keyboard._last_price is None
     assert keyboard._last_type is None
+
+
+def test_f2_only_right_clicks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GGG macro rules: one game interaction per key press, so F2 must not also copy the item."""
+    game = FakeGame(monkeypatch, item_text=_item("1 divine"), dialog_price="1")
+
+    keyboard.on_release(key=Key.f2)
+
+    assert game.dialog_open
+    assert game.hotkeys == []
+    assert game.clipboard_reads == 0
+
+
+def test_f1_reads_clipboard_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GGG overlay rules: the clipboard may only be read once per manual key press."""
+    game = FakeGame(monkeypatch, item_text="", dialog_price="1")
+
+    keyboard.on_release(key=Key.f1)
+
+    assert game.hotkeys == [("ctrl", "c")]
+    assert game.clipboard_reads == 1

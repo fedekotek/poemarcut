@@ -38,6 +38,9 @@ _state_lock = Lock()
 _last_price: int | None = None
 _last_type: str | None = None
 
+# Seconds to wait after sending ctrl+c before reading the copied item text from the clipboard.
+_ITEM_COPY_DELAY = 0.15
+
 # Cache parsed bindings so we don't re-parse on every key event.
 # Parsed binding format: ('special', Key) | ('char', str) | ('vk', int) | ('scan', int)
 _parsed_keys_lock = Lock()
@@ -240,30 +243,13 @@ def stop_listener() -> None:
     _listener_manager.stop()
 
 
-def _wait_for_clipboard(timeout: float = 0.5, poll_interval: float = 0.02) -> str:
-    """Wait for the clipboard to contain text, up to `timeout` seconds.
-
-    Args:
-        timeout (float): Maximum number of seconds to wait.
-        poll_interval (float): Seconds to sleep between clipboard reads.
-
-    Returns:
-        str: The clipboard text, or an empty string if nothing arrived in time.
-
-    """
-    deadline = time.monotonic() + timeout
-    while True:
-        text = pyperclip.paste()
-        if text or time.monotonic() >= deadline:
-            return text or ""
-        time.sleep(poll_interval)
-
-
 def _copy_hovered_item_price() -> tuple[int | None, str | None]:
     """Copy the hovered item's text and extract its listed price and currency type.
 
     The clipboard is cleared first so a failed copy can't be mistaken for the
-    text of a previously copied item.
+    text of a previously copied item. The clipboard is read only once, per GGG's
+    third-party policy ("reading from the screen or clipboard may only be performed
+    once per manual key press").
 
     Returns:
         tuple[int | None, str | None]: The (price, currency type) from the item's note,
@@ -274,7 +260,8 @@ def _copy_hovered_item_price() -> tuple[int | None, str | None]:
     # Former "advanced item copy" ctrl+alt+c is now standard on ctrl+c on both PoE1 and PoE2.
     # Send ctrl+c to copy hovered item text to clipboard
     pyautogui.hotkey("ctrl", "c")
-    text = _wait_for_clipboard()
+    time.sleep(_ITEM_COPY_DELAY)  # give the game time to put the item text on the clipboard
+    text = pyperclip.paste() or ""
 
     item = Item.from_text(text=text) if text else None
     if item is not None and item.note is not None and item.note.price is not None and item.note.currency:
@@ -383,13 +370,8 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
             and isinstance(key, (Key, KeyCode))
             and binding_matches(event_key=key, binding=rightclick_key)
         ):
-            # Capture the item's current price and currency before opening the dialog, so calcprice
-            # knows which currency the dropdown starts on (needed to pick the right next currency).
-            logger.info("Attempting to extract price and currency type from hovered item.")
-            price, cur_type = _copy_hovered_item_price()
-            with _state_lock:
-                _last_price, _last_type = price, cur_type
-
+            # Only right-click here: GGG's macro rules allow one game interaction per key press,
+            # so copying the item (copyitem_key) stays a separate hotkey.
             logger.info("Attempting to open price dialog with right click.")
             # Right click to open price dialog
             # prefer to use pydirectinput because pyautogui.rightclick doesn't work properly in the game
@@ -523,7 +505,7 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
                     elif copied_price == 1 and last_cur_type is None:
                         logger.warning(
                             "Price is 1 but the item's currency is unknown, so it can't be converted to the next currency. "
-                            "Open the price dialog with the right-click hotkey (not the mouse), or press the copy item hotkey first.",
+                            "Press the copy item hotkey on the item before opening the price dialog.",
                         )
                         return True
                     elif copied_price == 1:

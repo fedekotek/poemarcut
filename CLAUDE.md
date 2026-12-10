@@ -36,6 +36,14 @@ If the venv is missing: `poetry env use /usr/bin/python3.12 && poetry install`. 
 
 GUI tests must use the `qapp` fixture (`tests/conftest.py`) and must not depend on a real `settings.yaml`.
 
+## GGG third-party policy (hard constraint)
+https://www.pathofexile.com/developer/docs#policy — breaking it risks account bans for users.
+- Each hotkey is manually invoked, has one set function, and performs **one action that interacts with
+  the game**. Don't merge hotkeys (e.g. copy item + right-click in one press); F1/F2/F3 are split on purpose.
+- Read the clipboard/screen at most **once per key press** (no polling loops).
+- No timers, auto-repeat, screen-reaction or memory reading. `tests/test_keyboard_currency_switch.py`
+  asserts the F1/F2 parts of this.
+
 ## Conventions
 - Lint/format: ruff, effectively `select = ALL` with inline `# noqa` where needed; Google-style docstrings
   with `Args:` / `Returns:` on every function. Match the existing style; don't mass-reformat (the repo is

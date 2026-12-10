@@ -43,8 +43,7 @@ class KeySettings(BaseModel):
         description="Copies the ctrl+atl+c text of the hovered item in the stash/market tab, including the price and currency type",
     )
     rightclick_key: str = Field(
-        default="f2",
-        description="Copies the hovered item's price and currency, then 'right-click' opens the item price dialog in market/stash tabs",
+        default="f2", description="'right-click' opens the item price dialog in market/stash tabs"
     )
     calcprice_key: str = Field(
         default="f3",
