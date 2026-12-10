@@ -2,6 +2,8 @@
 
 import logging
 import random
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from PyQt6.QtCore import (
     QEvent,
@@ -53,6 +55,7 @@ from poemarcut.ui.pages import (
     CurrenciesPage,
     HotkeysPage,
     OverviewPage,
+    Page,
     PricingPage,
     WindowPage,
 )
@@ -71,19 +74,31 @@ SIDEBAR_W = 196
 TOAST_OPTIONAL_KINDS = frozenset({"copied", "repriced"})
 RESIZE_BAND = 8
 MIN_SIZE = QSize(780, 560)
-PAGES = (
-    ("overview", "Overview"),
-    ("history", "History"),
-    ("pricing", "Pricing"),
-    ("currencies", "Currencies"),
-    ("hotkeys", "Hotkeys"),
-    ("general", "General"),
-    ("appearance", "Appearance"),
-    ("guide", "Guide"),
-    ("about", "About"),
+
+
+@dataclass(frozen=True)
+class PageSpec:
+    """One page of the window: its id, its sidebar label and group, and how to make it."""
+
+    id: str  # names the page for MainWindow.open_page and picks its sidebar icon
+    label: str
+    section: str  # "main", "settings" (under the "Settings" heading) or "help" (set apart at the end)
+    factory: Callable[[Controller], Page]
+
+
+# The window's pages in sidebar order: the one place that order lives.
+PAGES: tuple[PageSpec, ...] = (
+    PageSpec("overview", "Overview", "main", OverviewPage),
+    PageSpec("history", "History", "main", HistoryPage),
+    PageSpec("pricing", "Pricing", "settings", PricingPage),
+    PageSpec("currencies", "Currencies", "settings", CurrenciesPage),
+    PageSpec("hotkeys", "Hotkeys", "settings", HotkeysPage),
+    PageSpec("general", "General", "settings", WindowPage),
+    PageSpec("appearance", "Appearance", "settings", AppearancePage),
+    PageSpec("guide", "Guide", "help", GuidePage),
+    PageSpec("about", "About", "help", AboutPage),
 )
-SETTINGS_FROM = 2  # first page under the "Settings" label
-HELP_FROM = 7  # Guide and About, set apart at the end of the list
+SECTION_LABELS = {"settings": "Settings"}  # sidebar groups with a heading; the others are set apart by a small gap
 
 
 def _grain() -> QPixmap:
@@ -336,11 +351,12 @@ class Sidebar(QWidget):
     ITEM_H = 32
     ITEM_GAP = 4
 
-    def __init__(self, controller: Controller) -> None:
+    def __init__(self, controller: Controller, pages: Sequence[PageSpec]) -> None:
         """Create the sidebar.
 
         Args:
             controller (Controller): App state.
+            pages (Sequence[PageSpec]): The pages to list, in order.
 
         Returns:
             None
@@ -348,6 +364,7 @@ class Sidebar(QWidget):
         """
         super().__init__()
         self.c = controller
+        self.specs = tuple(pages)
         self.setFixedWidth(SIDEBAR_W)
         self.setMouseTracking(True)
         self.current = 0
@@ -385,11 +402,11 @@ class Sidebar(QWidget):
         """
         rects = []
         y = 14.0
-        for i in range(len(PAGES)):
-            if i == SETTINGS_FROM:
-                y += 30  # "Settings" label
-            elif i == HELP_FROM:
-                y += 10
+        previous: str | None = None
+        for spec in self.specs:
+            if previous is not None and spec.section != previous:
+                y += 30 if spec.section in SECTION_LABELS else 10  # room for the group's heading, or a small gap
+            previous = spec.section
             rects.append(QRectF(10, y, SIDEBAR_W - 20, self.ITEM_H))
             y += self.ITEM_H + self.ITEM_GAP
         return rects
@@ -524,17 +541,21 @@ class Sidebar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rects = self._item_rects()
-        theme.text(p, 22, rects[SETTINGS_FROM].top() - 11, "Settings", font(11.5, QFont.Weight.Medium), INK3)
-        for i, ((kind, label), r) in enumerate(zip(PAGES, rects, strict=True)):
+        previous: str | None = None
+        for spec, r in zip(self.specs, rects, strict=True):
+            if spec.section != previous and spec.section in SECTION_LABELS:
+                theme.text(p, 22, r.top() - 11, SECTION_LABELS[spec.section], font(11.5, QFont.Weight.Medium), INK3)
+            previous = spec.section
+        for i, (spec, r) in enumerate(zip(self.specs, rects, strict=True)):
             active = i == self.current
             if active:
                 theme.rrect(p, r, 8, theme.tint(14), HAIR)
             elif i == self._hover:
                 theme.rrect(p, r, 8, theme.tint(7))
-            draw_nav_icon(p, kind, r.left() + 11, r.top() + 9, theme.ACCENT_TEXT if active else INK3)
+            draw_nav_icon(p, spec.id, r.left() + 11, r.top() + 9, theme.ACCENT_TEXT if active else INK3)
             weight = QFont.Weight.Medium if active else QFont.Weight.Normal
-            lw = theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
-            if kind == "about" and self.update_ready:
+            lw = theme.text(p, r.left() + 34, r.top() + 21, spec.label, font(13, weight), INK if active else INK2)
+            if spec.id == "about" and self.update_ready:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(LIVE)
                 p.drawEllipse(QPointF(r.left() + 34 + lw + 8, r.top() + 16), 3, 3)
@@ -634,31 +655,21 @@ class MainWindow(QWidget):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        self.sidebar = Sidebar(controller)
+        self.sidebar = Sidebar(controller, PAGES)
         body.addWidget(self.sidebar)
         self.stack = QStackedWidget()
-        self.overview = OverviewPage(controller)
-        self.guide = GuidePage(controller)
-        self.history = HistoryPage(controller)
-        self.about = AboutPage(controller)
-        self.pricing = PricingPage(controller)
-        self.currencies = CurrenciesPage(controller)
-        self.hotkeys = HotkeysPage(controller)
-        self.window_page = WindowPage(controller)
-        self.appearance = AppearancePage(controller)
-        self.pages = [  # same order as PAGES
-            self.overview,
-            self.history,
-            self.pricing,
-            self.currencies,
-            self.hotkeys,
-            self.window_page,
-            self.appearance,
-            self.guide,
-            self.about,
-        ]
+        self.pages: list[Page] = [spec.factory(controller) for spec in PAGES]  # in sidebar order
         for page in self.pages:
             self.stack.addWidget(page)
+        self.overview = self._page("overview", OverviewPage)
+        self.history = self._page("history", HistoryPage)
+        self.pricing = self._page("pricing", PricingPage)
+        self.currencies = self._page("currencies", CurrenciesPage)
+        self.hotkeys = self._page("hotkeys", HotkeysPage)
+        self.window_page = self._page("general", WindowPage)
+        self.appearance = self._page("appearance", AppearancePage)
+        self.guide = self._page("guide", GuidePage)
+        self.about = self._page("about", AboutPage)
         self.snackbar = Snackbar(self.stack)
         body.addWidget(self.stack, 1)
         outer.addLayout(body, 1)
@@ -675,11 +686,11 @@ class MainWindow(QWidget):
         self.title_bar.close_clicked.connect(self.quit)
         self.title_bar.minimize_clicked.connect(self.minimize)
         self.sidebar.page_selected.connect(self.show_page)
-        self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
+        self.overview.recent.view_all.connect(lambda: self.open_page("history"))
         self.overview.recent.open_guide.connect(self.open_guide)
         self.hotkeys.open_guide.connect(self.open_guide)
         self.sidebar.dev_mode_clicked.connect(self.show_dev_mode)
-        self.guide.finished.connect(lambda: self.show_page(self.pages.index(self.overview)))
+        self.guide.finished.connect(lambda: self.open_page("overview"))
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
@@ -697,11 +708,63 @@ class MainWindow(QWidget):
 
     # ----- pages, tray and pop-up ----------------------------------------------------------------
 
+    @staticmethod
+    def page_index(page_id: str) -> int:
+        """Return where a page sits in the sidebar and the page stack.
+
+        Args:
+            page_id (str): Page id from PAGES, e.g. "history".
+
+        Returns:
+            int: Its index.
+
+        Raises:
+            ValueError: No page has that id.
+
+        """
+        ids = [spec.id for spec in PAGES]
+        if page_id not in ids:
+            msg = f"No page {page_id!r}"
+            raise ValueError(msg)
+        return ids.index(page_id)
+
+    def _page[P: Page](self, page_id: str, kind: type[P]) -> P:
+        """Return a page made from PAGES, as its own class.
+
+        Args:
+            page_id (str): Page id.
+            kind (type[P]): The class it is made with.
+
+        Returns:
+            P: The page.
+
+        Raises:
+            TypeError: The page isn't of that class (PAGES and MainWindow disagree).
+
+        """
+        page = self.pages[self.page_index(page_id)]
+        if not isinstance(page, kind):
+            msg = f"Page {page_id!r} is a {type(page).__name__}, not a {kind.__name__}"
+            raise TypeError(msg)
+        return page
+
+    def open_page(self, page_id: str) -> None:
+        """Switch to a page by its id.
+
+        Args:
+            page_id (str): Page id from PAGES, e.g. "history".
+
+        Returns:
+            None
+
+        """
+        self.show_page(self.page_index(page_id))
+
     def show_page(self, index: int) -> None:
         """Switch to a page.
 
         Args:
-            index (int): Page index (see PAGES).
+            index (int): Page index (the order of PAGES).
 
         Returns:
             None
@@ -720,7 +783,7 @@ class MainWindow(QWidget):
             None
 
         """
-        self.show_page(self.pages.index(self.hotkeys))
+        self.open_page("hotkeys")
         self.hotkeys.ensureWidgetVisible(self.hotkeys.dev)
 
     def open_guide(self) -> None:
@@ -730,7 +793,7 @@ class MainWindow(QWidget):
             None
 
         """
-        self.show_page(self.pages.index(self.guide))
+        self.open_page("guide")
 
     def _make_tray_menu(self) -> QMenu:
         """Create the tray icon's menu: open, the hotkeys and developer mode switches, and quit.
