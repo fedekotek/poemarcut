@@ -213,3 +213,94 @@ def test_day_labels() -> None:
 def test_session_start_is_now() -> None:
     before = time.time()
     assert History(Path("unused.jsonl")).session_start >= before
+
+
+# ----- this week ---------------------------------------------------------------------------------
+
+
+def at_day(days_ago: int, hour: int = 12) -> float:
+    """Return a local time `days_ago` days before NOW's day, at `hour`."""
+    day = datetime.fromtimestamp(NOW).date() - timedelta(days=days_ago)  # noqa: DTZ006
+    return datetime(day.year, day.month, day.day, hour).timestamp()  # noqa: DTZ001
+
+
+def test_week_has_seven_days_with_today_last_and_empty_days_included(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    h.add(entry(at_day(6, 9)))  # first day of the week
+    h.add(entry(at_day(3)))
+    h.add(entry(at_day(3, 23)))
+    h.add(entry(at_day(0, 0)))  # just after midnight today
+    h.add(entry(at_day(0, 14)))
+
+    week = h.week(NOW)
+
+    today = date(2026, 12, 10)
+    assert [d.day for d in week.days] == [today - timedelta(days=6 - i) for i in range(7)]
+    assert [d.reprices for d in week.days] == [1, 0, 0, 2, 0, 0, 2]
+    assert week.days[1].value_cut == 0.0  # a day with nothing still has a bar slot
+    assert week.reprices == 5
+
+
+def test_week_leaves_out_older_and_future_reprices(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    h.add(entry(at_day(7, 23)))  # 8 days counting today: outside
+    h.add(entry(at_day(-1, 1)))  # tomorrow (clock changed): outside
+    h.add(entry(at_day(1)))
+
+    week = h.week(NOW)
+
+    assert week.reprices == 1
+    assert week.days[-2].reprices == 1
+
+
+def test_week_sums_the_value_given_up_like_the_today_tile(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    h.add(entry(at_day(0, 10), old_value=1.0, new_value=0.8))
+    h.add(entry(at_day(0, 11), old_value=0.5, new_value=0.45))
+    h.add(entry(at_day(0, 12), old_value=None, new_value=None))  # no prices then: counts, gives up nothing known
+    h.add(entry(at_day(0, 13), old_value=0.2, new_value=0.3))  # never negative
+    h.add(entry(at_day(2), old_value=2.0, new_value=1.5))
+
+    week = h.week(NOW)
+
+    assert week.days[-1].reprices == 4
+    assert abs(week.days[-1].value_cut - 0.25) < 1e-9
+    assert abs(week.days[-1].value_cut - h.stats(NOW).value_cut_today) < 1e-9
+    assert abs(week.days[-3].value_cut - 0.5) < 1e-9
+    assert abs(week.value_cut - 0.75) < 1e-9
+
+
+def test_week_counts_listing_currencies_most_first(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    for cur in ("exalted", "chaos", "chaos", "divine", "chaos", "exalted", None):
+        h.add(entry(at_day(1), old_currency=cur, new_currency="chaos"))
+    h.add(entry(at_day(9), old_currency="vaal"))  # last week: not counted
+
+    week = h.week(NOW)
+
+    assert week.currencies == (("chaos", 3), ("exalted", 2), ("divine", 1))  # unknown currency left out
+    assert week.share(3) == 3 / 7  # share of all the week's reprices
+    assert history.Week(days=()).share(3) == 0.0
+
+
+def test_week_can_be_limited_to_one_league(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    h.add(entry(at_day(1), league="Runes of Aldur", old_value=1.0, new_value=0.9))
+    h.add(entry(at_day(1), league="Standard", old_value=5.0, new_value=4.0))
+
+    league = h.week(NOW, league="Runes of Aldur")
+    every = h.week(NOW)
+
+    assert league.reprices == 1
+    assert abs(league.value_cut - 0.1) < 1e-9
+    assert league.currencies == (("chaos", 1),)
+    assert every.reprices == 2
+
+
+def test_week_on_empty_history(tmp_path: Path) -> None:
+    week = History(tmp_path / "history.jsonl").week(NOW)
+
+    assert len(week.days) == history.WEEK_DAYS
+    assert week.reprices == 0
+    assert week.value_cut == 0.0
+    assert week.currencies == ()

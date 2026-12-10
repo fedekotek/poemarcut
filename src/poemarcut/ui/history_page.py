@@ -26,6 +26,7 @@ from poemarcut.ui.stats import (
     separator,
 )
 from poemarcut.ui.theme import AMBER, INK, INK2, INK3, font, hline
+from poemarcut.ui.week_view import WeekView
 from poemarcut.ui.widgets import Label, button
 
 logger = logging.getLogger(__name__)
@@ -304,6 +305,7 @@ class HistoryPage(Page):
         self._confirm.timeout.connect(self._reset_clear)
 
         self.stats = self.add(StatsRow(lambda: history_tiles(controller.history.stats(), controller.history.session_start)))
+        self.week = self.add(WeekView(controller))
         self.stuck = self.add(StuckView(controller))
 
         bar = QWidget()
@@ -360,6 +362,7 @@ class HistoryPage(Page):
 
         """
         self.list.rebuild()
+        self.week.refresh()
         self.stuck.refresh()
         self.stats.update()
         self._update_count()

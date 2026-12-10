@@ -19,6 +19,7 @@ from PyQt6.QtGui import (
     QCloseEvent,
     QColor,
     QFont,
+    QFontMetricsF,
     QIcon,
     QImage,
     QLinearGradient,
@@ -345,6 +346,7 @@ class Sidebar(QWidget):
         self.toggle.setToolTip("Turn the hotkeys on or off")
         self.toggle.toggled.connect(lambda on: controller.set_hotkeys(enabled=on))
         controller.hotkeys_changed.connect(self._on_hotkeys)
+        controller.game_running_changed.connect(lambda _running: self.update())
         controller.settings_manager.settings_changed.connect(
             lambda field, _v: self.update() if field.startswith("keys.") or field == "logic.dev_mode" else None
         )
@@ -527,11 +529,10 @@ class Sidebar(QWidget):
 
         card = self._card_rect()
         theme.rrect(p, card, 10, QColor(255, 255, 255, 8), HAIR)
-        on = self.c.hotkeys_enabled
         dev = self.dev_mode_on()
-        accent = AMBER if dev else LIVE  # amber while one key breaks GGG's one-action rule
+        accent, glow = self.status_dot()
         dot = QPointF(card.left() + 16, card.top() + 18)
-        if on:
+        if glow:
             halo = QRadialGradient(dot, 7)
             halo.setColorAt(0, QColor(accent.red(), accent.green(), accent.blue(), 110))
             halo.setColorAt(1, QColor(accent.red(), accent.green(), accent.blue(), 0))
@@ -539,11 +540,17 @@ class Sidebar(QWidget):
             p.setBrush(QBrush(halo))
             p.drawEllipse(dot, 7, 7)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(accent if on else INK3)
+        p.setBrush(accent)
         p.drawEllipse(dot, 3, 3)
         title, sub = self.status_text()
-        theme.text(p, card.left() + 27, card.top() + 22, title, font(12.5, QFont.Weight.Medium), INK)
-        theme.text(p, card.left() + 27, card.top() + 38, sub, font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal), AMBER if dev else INK3)
+        left = card.left() + 27
+        room = max(0.0, self.toggle.geometry().left() - 8 - left)  # the text stops before the toggle
+        f_title = font(12.5, QFont.Weight.Medium)
+        f_sub = font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal)
+        title = QFontMetricsF(f_title).elidedText(title, Qt.TextElideMode.ElideRight, room)
+        sub = QFontMetricsF(f_sub).elidedText(sub, Qt.TextElideMode.ElideRight, room)
+        theme.text(p, left, card.top() + 22, title, f_title, INK)
+        theme.text(p, left, card.top() + 38, sub, f_sub, AMBER if dev else INK3)
         p.end()
 
     def status_text(self) -> tuple[str, str]:
@@ -556,9 +563,28 @@ class Sidebar(QWidget):
         if self.dev_mode_on():
             return "Hotkeys on", "Dev mode on"
         if self.c.hotkeys_enabled:
+            if not self.c.game_running:
+                return "Waiting for PoE2", "Hotkeys on"
             stop = self.c.key("stop_key")
             return "Hotkeys on", f"{stop} to pause" if stop else "Switch off to pause"
-        return "Hotkeys paused", "Switch on to resume"
+        return "Hotkeys paused", "Switch on to use"
+
+    def status_dot(self) -> tuple[QColor, bool]:
+        """Return the hotkey card's dot colour and whether it glows.
+
+        Returns:
+            tuple[QColor, bool]: Amber while developer mode is live (one key breaks GGG's one-action
+            rule), green while the hotkeys are on and the game runs, grey while waiting for the game
+            (lighter) or paused.
+
+        """
+        if self.dev_mode_on():
+            return AMBER, True
+        if not self.c.hotkeys_enabled:
+            return INK3, False
+        if not self.c.game_running:
+            return INK2, False
+        return LIVE, True
 
 
 class MainWindow(QWidget):

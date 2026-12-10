@@ -14,7 +14,7 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   HotkeyField), `controller.py` (app state: prices, leagues, hotkeys, recent events; network on a worker
   thread, results back via signals), `pages.py` (Overview, Pricing, Currencies, Hotkeys, Window),
   `window.py` (MainWindow, sidebar, title bar, tray), `toast.py` (pop-up after F1/F3), `snackbar.py` (in-window
-  message, e.g. refresh result), `stats.py` (stat tiles, reprice row painting), `history_page.py`,
+  message, e.g. refresh result), `stats.py` (stat tiles, reprice row painting), `history_page.py` (+ `week_view.py`: "This week" bars and "Cut most"),
   `about_page.py` (update check, links, GGG policy quotes; keep the quotes verbatim), `fmt.py`.
 - `src/poemarcut/history.py` — every F3 reprice appended to `history.jsonl` (`History`, `Entry`, `Stats`).
 - `src/poemarcut/keyboard.py` — pynput listener; `on_release` dispatches hotkeys on a worker thread:
@@ -36,7 +36,8 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   `POEMARCUT_HOME` overrides it (tests set it in `conftest.py`).
 - `src/poemarcut/startup.py` — start with Windows (HKCU Run key).
 - `src/poemarcut/constants.py` — PoE2 merchant-tab currency ids/names in dropdown order, PoE exe names.
-- `src/poemarcut/focus.py` — Win32 foreground-process check (always True off Windows).
+- `src/poemarcut/focus.py` — Win32 foreground-process check, and `is_poe_running` (process names only, for the
+  sidebar's "Waiting for PoE2"); both always True off Windows.
 - `src/poemarcut/update.py` — GitHub release check against this fork (`fedekotek/poemarcut`): `check_for_update()`
   returns latest / available / no releases / failed. It only sees published releases (push a `v*` tag).
 - `src/pyinstaller.py` — `poetry run build`: runs tests (skip with `POEMARCUT_SKIP_TESTS=1`), then
@@ -68,6 +69,8 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
   services the global keyboard hook, and blocking it lags every key press on the PC (doubled letters).
 - No timers, auto-repeat, screen-reaction or memory reading. `tests/test_keyboard_currency_switch.py`
   asserts the F1/F2 parts of this.
+- The controller's 5 s game check timer only lists process names (`focus.is_poe_running`) for the sidebar
+  status; it never touches the game, so it isn't a game action. Keep it that way (no window, screen or memory access).
 - **Developer mode** (`LogicSettings.dev_mode`, `KeySettings.combo_key`, `keyboard._handle_dev_combo`) is the one
   deliberate exception, added at the user's request: F5 does copy + right-click + reprice in one press. It must
   stay **off by default**, behind the confirm dialog quoting GGG's rule, with the sidebar/About warning while on.

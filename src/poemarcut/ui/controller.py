@@ -10,9 +10,9 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from poemarcut import currency, keyboard, logic, settings, update
+from poemarcut import currency, focus, keyboard, logic, settings, update
 from poemarcut.currency import PriceData
 from poemarcut.history import Entry, History
 from poemarcut.keyboard import HotkeyEvent
@@ -26,6 +26,7 @@ DEFAULT_LEAGUE = "Standard"
 # A league whose name has one of these words isn't the current trade league most players want.
 NON_CHALLENGE_WORDS = frozenset({"standard", "hardcore", "hc", "ssf", "ruthless"})
 VALUE_UNIT = "divine"  # history values are stored in divines
+GAME_CHECK_MS = 5000  # how often to look for a running PoE2 client, for the sidebar's status
 
 
 def pick_current_league(leagues: Sequence[str]) -> str | None:
@@ -80,6 +81,7 @@ class Controller(QObject):
     notify = pyqtSignal(str, str)  # message, tone ("ok" or "warn") for the snackbar
     refreshing_changed = pyqtSignal(bool)
     history_changed = pyqtSignal()
+    game_running_changed = pyqtSignal(bool)
 
     _prices_loaded = pyqtSignal(object, bool)  # PriceData, whether the Refresh button asked for it
     _leagues_loaded = pyqtSignal(object)
@@ -111,6 +113,14 @@ class Controller(QObject):
         self._auto_league = False
         self.update_result: update.UpdateResult | None = None
         self.checking_update = False
+        self.game_running = True  # until the first check (always True off Windows)
+        # Lists running process names every few seconds so the sidebar can say "Waiting for PoE2".
+        # It doesn't interact with the game in any way (no input, window, screen or memory access),
+        # so it is consistent with GGG's third-party policy; the hotkeys are still gated by
+        # focus.is_poe_game_window() on each key press.
+        self._game_timer = QTimer(self)
+        self._game_timer.setInterval(GAME_CHECK_MS)
+        self._game_timer.timeout.connect(self.check_game)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-net")
         self._prices_loaded.connect(self._on_prices_loaded)
         self._leagues_loaded.connect(self._on_leagues_loaded)
@@ -140,6 +150,8 @@ class Controller(QObject):
             self.check_update()
         if hotkeys:
             self.set_hotkeys(enabled=True)
+        self.check_game()
+        self._game_timer.start()
 
     def shutdown(self) -> None:
         """Stop the hotkeys and background work.
@@ -148,9 +160,36 @@ class Controller(QObject):
             None
 
         """
+        self._game_timer.stop()
         if self.hotkeys_enabled:
             keyboard.stop_listener()
         self._executor.shutdown(wait=False, cancel_futures=True)
+
+    # ----- game process --------------------------------------------------------------------------
+
+    def check_game(self) -> None:
+        """Look for a running PoE2 client (process names only) and announce a change.
+
+        Returns:
+            None
+
+        """
+        self._set_game_running(running=focus.is_poe_running())
+
+    def _set_game_running(self, *, running: bool) -> None:
+        """Record whether the game is running; emit `game_running_changed` only when it changes.
+
+        Args:
+            running (bool): Whether a game client is running.
+
+        Returns:
+            None
+
+        """
+        if running == self.game_running:
+            return
+        self.game_running = running
+        self.game_running_changed.emit(running)
 
     # ----- prices --------------------------------------------------------------------------------
 
