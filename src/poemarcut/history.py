@@ -3,6 +3,7 @@
 import csv
 import json
 import logging
+import math
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 FILE_NAME = "history.jsonl"
 MAX_ENTRIES = 20000  # older entries are dropped when the file is compacted
 STUCK_AFTER = 3  # an item repriced this many times probably isn't selling
+STUCK_DAYS = 7  # only recent reprices count: an item that sold weeks ago isn't stuck
 SPARK_DAYS = 14
 MIN_TIME = 946684800.0  # 2000-01-01; saved times outside this range are treated as corrupt
 MAX_TIME = 4102444800.0  # 2100-01-01
@@ -32,6 +34,28 @@ def _text(value: object) -> str | None:
 
     """
     return value if isinstance(value, str) and value else None
+
+
+def _finite(value: object) -> float | None:
+    """Return a saved number as a finite float, or None if it's missing.
+
+    Args:
+        value (object): Saved value.
+
+    Returns:
+        float | None: The number.
+
+    Raises:
+        ValueError: If the value is NaN or infinite.
+
+    """
+    if value is None:
+        return None
+    number = float(value)  # type: ignore[arg-type]
+    if not math.isfinite(number):
+        msg = f"not a finite number: {value!r}"
+        raise ValueError(msg)
+    return number
 
 
 @dataclass(frozen=True)
@@ -105,12 +129,12 @@ class Entry:
                 old_currency=_text(data.get("old_currency")),
                 new_price=int(data["new_price"]),
                 new_currency=_text(data.get("new_currency")),
-                cut_percent=float(data["cut_percent"]),
+                cut_percent=_finite(float(data["cut_percent"])) or 0.0,
                 league=str(data.get("league") or ""),
-                old_value=float(data["old_value"]) if data.get("old_value") is not None else None,
-                new_value=float(data["new_value"]) if data.get("new_value") is not None else None,
+                old_value=_finite(data.get("old_value")),
+                new_value=_finite(data.get("new_value")),
             )
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
 
 
@@ -123,11 +147,12 @@ class Stats:
         today: Reprices today (local time).
         all_time: Reprices in the saved history.
         avg_cut: Average cut this session (or overall if none this session), in percent.
+        avg_scope: What `avg_cut` covers: "session", "all" (no reprices this session) or "" (none at all).
         switched: Reprices that moved to another currency, this session.
         per_day: Reprices per day for the last `SPARK_DAYS` days, oldest first, today last.
         value_cut_today: Value given up today, in the primary currency (usually divines).
         first_at: Time of the oldest saved reprice, or None.
-        stuck: Items repriced `STUCK_AFTER`+ times, most first: (name, count, latest entry).
+        stuck: Items repriced `STUCK_AFTER`+ times in the last `STUCK_DAYS` days, most first: (name, count, latest entry).
 
     """
 
@@ -135,6 +160,7 @@ class Stats:
     today: int = 0
     all_time: int = 0
     avg_cut: float | None = None
+    avg_scope: str = ""
     switched: int = 0
     per_day: tuple[int, ...] = ()
     value_cut_today: float = 0.0
@@ -168,14 +194,14 @@ class History:
         """
         entries: list[Entry] = []
         try:
-            with self.path.open(encoding="utf-8") as f:
+            with self.path.open(encoding="utf-8", errors="replace") as f:  # a corrupt file must not stop the app
                 for line in f:
                     line = line.strip()  # noqa: PLW2901
                     if not line:
                         continue
                     try:
                         data = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     entry = Entry.from_dict(data) if isinstance(data, dict) else None
                     if entry is not None:
@@ -292,6 +318,7 @@ class History:
         first_day = today - timedelta(days=SPARK_DAYS - 1)
         per_day = dict.fromkeys((first_day + timedelta(days=i) for i in range(SPARK_DAYS)), 0)
         session = [e for e in self.entries if e.at >= self.session_start]
+        stuck_since = now - STUCK_DAYS * 86400
         value_cut_today = 0.0
         names: Counter[str] = Counter()
         latest: dict[str, Entry] = {}
@@ -301,16 +328,18 @@ class History:
                 per_day[day] += 1
             if day == today and e.old_value is not None and e.new_value is not None:
                 value_cut_today += max(0.0, e.old_value - e.new_value)
-            if e.item_name:
+            if e.item_name and e.at >= stuck_since:
                 names[e.item_name] += 1
                 latest[e.item_name] = e
         cuts = [e.cut_percent for e in (session or self.entries)]
+        scope = "session" if session else ("all" if cuts else "")
         stuck = tuple((name, count, latest[name]) for name, count in names.most_common() if count >= STUCK_AFTER)
         return Stats(
             session=len(session),
             today=per_day[today],
             all_time=len(self.entries),
             avg_cut=sum(cuts) / len(cuts) if cuts else None,
+            avg_scope=scope,
             switched=sum(1 for e in session if e.switched_currency),
             per_day=tuple(per_day.values()),
             value_cut_today=value_cut_today,

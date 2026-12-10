@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import keyboard, startup
+from poemarcut import keyboard, logic, startup
 from poemarcut.history import Entry
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
@@ -44,6 +44,7 @@ from poemarcut.ui.widgets import (
     Toggle,
     button,
     draw_orb,
+    guard_wheel,
     key_label,
     merchant_currency_ids,
     spin_box,
@@ -122,6 +123,7 @@ class Page(QScrollArea):
 class LadderView(QWidget):
     """The user's currencies, most valuable first, with what F3 turns a price of 1 into."""
 
+    HEAD_H = 40
     ROW_H = 50
 
     def __init__(self, controller: Controller) -> None:
@@ -140,6 +142,7 @@ class LadderView(QWidget):
         controller.prices_changed.connect(self._relayout)
         controller.event_received.connect(lambda _e: self.update())
         controller.icons.icon_ready.connect(lambda _id: self.update())
+        controller.settings_manager.settings_changed.connect(lambda _f, _v: self.update())
         self._relayout()
 
     def _relayout(self) -> None:
@@ -149,10 +152,10 @@ class LadderView(QWidget):
             None
 
         """
-        self.setFixedHeight(max(1, len(self.c.ladder())) * self.ROW_H)
+        self.setFixedHeight(self.HEAD_H + max(1, len(self.c.ladder())) * self.ROW_H)
         self.update()
 
-    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802, PLR0915
         """Paint the rows.
 
         Args:
@@ -170,11 +173,16 @@ class LadderView(QWidget):
         highlight = self.c.last_copied.old_currency if self.c.last_copied else None
         prices = self.c.prices
         previews = {cid: self.c.preview(1, cid) for cid in ladder if cid in prices.currencies}
+        priced = [cid for cid in ladder if cid in prices.currencies]
+        lowest = priced[-1] if priced else None
+        theme.text(p, 16, 25, "Your currencies", font(13, QFont.Weight.Medium), INK)
+        theme.text(p, w - 18, 25, f"Listed at 1, {self.c.key('calcprice_key')} makes it", font(12), INK3, "r")
+        hline(p, 16, w, self.HEAD_H)
         num_font = font(13.5, QFont.Weight.Medium, tnum=True)
         p.setFont(num_font)
         num_w = max((p.fontMetrics().horizontalAdvance(str(rp.price)) for rp in previews.values() if rp is not None), default=0)
         for i, cid in enumerate(ladder):
-            ry = i * self.ROW_H
+            ry = self.HEAD_H + i * self.ROW_H
             cy = ry + self.ROW_H / 2
             if cid == highlight:
                 band = QPainterPath()
@@ -182,17 +190,17 @@ class LadderView(QWidget):
                 p.fillPath(band, QColor(255, 255, 255, 10))
             if i:
                 hline(p, 16, w, ry)
-            theme.text(p, 18, cy + 4.5, f"{i + 1}", font(12, tnum=True), INK3)
-            draw_orb(p, self.c.icons, cid, 46, cy, 26)
-            nw = theme.text(p, 68, cy + 5, currency_name(cid), font(13.5, QFont.Weight.Medium), INK)
+            draw_orb(p, self.c.icons, cid, 31, cy, 26)
+            nw = theme.text(p, 54, cy + 5, currency_name(cid), font(13.5, QFont.Weight.Medium), INK)
             if prices.is_low_volume(cid):
-                theme.tag(p, 68 + nw + 8, cy, "Low volume", AMBER)
+                theme.tag(p, 54 + nw + 8, cy, "Low volume", AMBER)
             if cid not in prices.currencies:
                 theme.text(p, w - 18, cy + 4.5, "No price", font(12.5), INK3, "r")
                 continue
             rp = previews.get(cid)
             if rp is None or rp.currency is None:
-                theme.text(p, w - 18, cy + 4.5, "Nothing lower", font(12.5), INK3, "r")
+                why = "Lowest currency" if cid == lowest else "Over your largest cut"
+                theme.text(p, w - 18, cy + 4.5, why, font(12.5), INK3, "r")
                 continue
             theme.text(p, w - 18, cy + 4.5, f"{MINUS}{rp.cut_percent:.0f}%", font(12, tnum=True), INK3, "r")
             unit_l = w - 150
@@ -206,7 +214,7 @@ class LadderView(QWidget):
             p.drawLine(QPointF(ax + 9, cy - 3.5), QPointF(ax + 13, cy))
             p.drawLine(QPointF(ax + 9, cy + 3.5), QPointF(ax + 13, cy))
         if not ladder:
-            theme.text(p, 18, self.ROW_H / 2 + 4.5, "Add currencies in the Currencies tab.", font(12.5), INK3)
+            theme.text(p, 16, self.HEAD_H + self.ROW_H / 2 + 4.5, "Add currencies in the Currencies tab.", font(12.5), INK3)
         p.end()
 
 
@@ -306,6 +314,15 @@ class RecentView(QWidget):
         if event is not None and event.button() == Qt.MouseButton.LeftButton and self._link.contains(event.position()):
             self.view_all.emit()
 
+    def _keys(self) -> str:
+        """Return the copy, open and reprice keys in order, e.g. "F1, F2, F3".
+
+        Returns:
+            str: The bound keys.
+
+        """
+        return ", ".join(self.c.key(n) for n in ("copyitem_key", "rightclick_key", "calcprice_key"))
+
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the list.
 
@@ -329,14 +346,15 @@ class RecentView(QWidget):
         lines = self._lines()
         if not lines:
             theme.text(
-                p, 16, self.HEAD_H + self.ROW_H / 2 + 5, "Hover an item in your shop and press F1, F2, F3. Reprices show up here.", font(12.5), INK3
+                p, 16, self.HEAD_H + self.ROW_H / 2 + 5, f"Hover an item in your shop and press {self._keys()}. Reprices show up here.", font(12.5), INK3
             )
         now = time.time()
+        copied_note = f"copied \u00b7 now {self.c.key('rightclick_key')}, then {self.c.key('calcprice_key')}"
         for i, ev in enumerate(lines):
             cy = self.HEAD_H + i * self.ROW_H + self.ROW_H / 2 + 4
             when = fmt_age(now - ev.at) if ev.at else ""
             left = draw_right_meta(p, w - 16, cy, ev.item_name, when, name_w=min(220.0, w * 0.3))
-            draw_reprice(p, self.c.icons, 16, cy, left, ev)
+            draw_reprice(p, self.c.icons, 16, cy, left, ev, copied_note=copied_note)
         p.end()
 
 
@@ -558,7 +576,8 @@ class OverviewPage(Page):
         head = QVBoxLayout()
         head.setSpacing(2)
         head.addWidget(Label("Try a price", size=13, weight=QFont.Weight.Medium))
-        head.addWidget(Label("Type any price to see what F3 would change it to.", size=12, color=INK3))
+        self.try_hint = Label("", size=12, color=INK3)
+        head.addWidget(self.try_hint)
         col.addLayout(head)
         line = QHBoxLayout()
         line.setSpacing(8)
@@ -581,7 +600,24 @@ class OverviewPage(Page):
         self.try_currency.currentIndexChanged.connect(self._update_try)
         controller.prices_changed.connect(self._on_prices)
         controller.refreshing_changed.connect(self._on_refreshing)
+        controller.settings_manager.settings_changed.connect(self._on_setting)
         self._on_prices()
+        self._on_setting("keys.calcprice_key", None)
+
+    def _on_setting(self, field: str, _value: object) -> None:
+        """Keep texts that name a hotkey in step with its binding.
+
+        Args:
+            field (str): "section.field" that changed.
+            _value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if field.startswith("keys."):
+            self.try_hint.setText(f"Type any price to see what {self.c.key('calcprice_key')} would change it to.")
+            self.recent.update()
 
     def _on_refreshing(self, busy: bool) -> None:  # noqa: FBT001
         """Show that prices are loading.
@@ -615,7 +651,7 @@ class OverviewPage(Page):
             self.subtitle.setText(f"{reason} these {league} prices are from {fmt_age(age)}.")
             self.subtitle.set_color(AMBER)
         else:
-            self.subtitle.setText(f"What F3 turns a price of 1 into, at {league} prices.")
+            self.subtitle.setText(f"{league} prices from poe.ninja.")
             self.subtitle.set_color(INK3)
         selected = self.try_currency.current_currency()
         ladder = self.c.ladder()
@@ -639,7 +675,10 @@ class OverviewPage(Page):
             self.try_result.show_message(f"No price for {short_name(cur)} yet")
         else:
             rp = self.c.preview(price, cur)
-            if rp is None:
+            priced = [cid for cid in self.c.ladder() if cid in self.c.prices.currencies]
+            if rp is None and priced and cur == priced[-1]:
+                self.try_result.show_message(f"Can't go lower: {short_name(cur)} is your cheapest currency")
+            elif rp is None:
                 max_cut = self.c.settings_manager.settings.logic.max_actual_discount
                 self.try_result.show_message(f"Can't go lower within your {max_cut}% largest cut")
             else:
@@ -648,11 +687,35 @@ class OverviewPage(Page):
 
 # ----- Pricing --------------------------------------------------------------------------------------
 
-ENDING_HINTS = {
-    "exact": "Uses the price closest to your cut, e.g. 100 \u2192 90.",
-    "charm": "Then drops just below a round number if that costs at most 3% more, e.g. 90 \u2192 89, 1000 \u2192 999.",
-    "round": "Then drops to a round number if that costs at most 3% more, e.g. 484 \u2192 480, 1080 \u2192 1050.",
-}
+ENDING_SAMPLES = (100, 1000, 537, 250, 1200, 75, 48)  # list prices tried for the endings example
+
+
+def ending_hint(endings: str, discount: int) -> str:
+    """Explain a price ending style with examples worked out at the user's discount.
+
+    Args:
+        endings (str): "exact", "charm" or "round".
+        discount (int): Discount percent.
+
+    Returns:
+        str: One sentence with two examples, e.g. "Ends just below a round number: 100 \u2192 89, 1000 \u2192 899."
+
+    """
+    examples = []
+    for old in ENDING_SAMPLES:
+        exact = max(1, round(old * (100 - discount) / 100))
+        allowance = logic.ending_allowance(old)
+        new = {"charm": logic.charm_price, "round": logic.round_price}.get(endings, lambda e, _a: e)(exact, allowance)
+        if endings == "exact" or new != exact:
+            examples.append(f"{old} \u2192 {new}")
+        if len(examples) == 2:  # noqa: PLR2004
+            break
+    shown = ", ".join(examples)
+    if endings == "charm":
+        return f"Goes just below a round number when that costs at most 3% more: {shown}."
+    if endings == "round":
+        return f"Goes down to a round number when that costs at most 3% more: {shown}."
+    return f"Uses the price closest to your {discount}% cut: {shown}."
 
 
 class PricingPage(Page):
@@ -680,6 +743,7 @@ class PricingPage(Page):
         self.discount_row = cut.add_row("Discount", "", self.discount)
         self.switch_row = cut.add_row("Switch currency above", "", self.switch_above)
         self.max_row = cut.add_row("Largest cut", "", self.max_cut)
+        self._limit_ranges()
         self.min_toggle = Toggle(checked=lg.minimum_discount is not None)
         cut.add_row("Minimum discount", "Always take off at least a set amount, even past the largest cut.", self.min_toggle)
         self.min_amount = spin_box(lg.minimum_discount or 1, 1, 100000)
@@ -693,29 +757,15 @@ class PricingPage(Page):
         mlay.addWidget(self.min_currency)
         self.min_row = cut.add_row("Take off at least", "", min_controls)
         self.min_row.hint.setVisible(True)
+        min_layout = self.min_row.layout()
+        if min_layout is not None:
+            min_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
         self.add(cut)
 
         endings = Panel()
-        self.endings = Segmented([("exact", "Exact"), ("charm", "Charm …9"), ("round", "Round")], lg.price_endings)
-        self.endings_row = endings.add_row("Price endings", ENDING_HINTS[lg.price_endings], self.endings)
+        self.endings = Segmented([("exact", "Exact"), ("charm", "Ends in 9"), ("round", "Round")], lg.price_endings)
+        self.endings_row = endings.add_row("Price endings", ending_hint(lg.price_endings, lg.discount_percent), self.endings)
         self.add(endings)
-
-        confirm = Panel()
-        self.enter_toggle = Toggle(checked=lg.enter_after_calcprice)
-        confirm.add_row("Confirm with F3", "Press Enter after pasting, so F4 isn't needed.", self.enter_toggle)
-        self.delay = QDoubleSpinBox()
-        self.delay.setRange(0.1, 5.0)
-        self.delay.setSingleStep(0.05)
-        self.delay.setDecimals(2)
-        self.delay.setSuffix(" s")
-        self.delay.setValue(lg.price_delay)
-        self.delay.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
-        self.delay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.delay.setFont(font(13, tnum=True))
-        self.delay.setFixedWidth(92)
-        self.delay.setKeyboardTracking(False)
-        confirm.add_row("Paste delay", "Wait before pasting. Raise it if prices sometimes don't paste.", self.delay)
-        self.add(confirm)
         self.finish()
 
         def save(**changes: object) -> None:
@@ -727,6 +777,8 @@ class PricingPage(Page):
         self.discount.valueChanged.connect(lambda v: save(discount_percent=v))
         self.switch_above.valueChanged.connect(lambda v: save(switch_currency_above=v))
         self.max_cut.valueChanged.connect(lambda v: save(max_actual_discount=v))
+        for box in (self.discount, self.switch_above, self.max_cut):
+            box.valueChanged.connect(lambda _v: self._limit_ranges())
         controller.prices_changed.connect(self._update_hints)
         sm.settings_changed.connect(lambda _f, _v: self._update_hints())
         self.min_toggle.toggled.connect(lambda _on: self._save_minimum())
@@ -736,10 +788,23 @@ class PricingPage(Page):
         )
         self.min_currency.currentIndexChanged.connect(lambda _i: self._show_minimum())
         self.endings.changed.connect(self._on_endings)
-        self.enter_toggle.toggled.connect(lambda v: save(enter_after_calcprice=v))
-        self.delay.valueChanged.connect(lambda v: save(price_delay=round(v, 2)))
         self._save = save
         self._show_minimum()
+
+    def _limit_ranges(self) -> None:
+        """Keep the discount at or below both the switch point and the largest cut.
+
+        A discount above the largest cut would make F3 refuse every price, and one above the
+        switch point would make it switch currency on every press.
+
+        Returns:
+            None
+
+        """
+        d = self.discount.value()
+        self.discount.setMaximum(min(self.switch_above.value(), self.max_cut.value()))
+        self.switch_above.setMinimum(d)
+        self.max_cut.setMinimum(d)
 
     def _save_minimum(self) -> None:
         """Save the minimum discount: the amount when switched on, nothing when off.
@@ -761,7 +826,13 @@ class PricingPage(Page):
         on = self.min_toggle.isChecked()
         self.min_row.setVisible(on)
         amount = self.min_amount.value()
-        self.min_row.hint.setText(f"Every F3 lowers the price by at least {amount} {currency_name(self.min_currency.current_currency())}'s worth.")
+        cid = self.min_currency.current_currency() or "chaos"
+        d = self.discount.value()
+        under = fmt_amount(amount * 100 / d)
+        self.min_row.hint.setText(
+            f"Each {self.c.key('calcprice_key')} takes off at least the value of {amount} {currency_name(cid)}, "
+            f"so anything listed under {under} {short_name(cid)} drops by more than {d}%."
+        )
         self._update_hints()
 
     def _switch_example(self) -> str:
@@ -774,7 +845,7 @@ class PricingPage(Page):
         ladder = self.c.ladder()
         for price in (1, 2):
             for cid in ladder:
-                rp = self.c.preview(price, cid)
+                rp = self.c.preview(price, cid, use_minimum=False)
                 if rp is not None and rp.currency and rp.currency != cid:
                     return f"{price} {short_name(cid)} becomes {rp.price} {short_name(rp.currency)}"
         return ""
@@ -789,20 +860,22 @@ class PricingPage(Page):
         d = self.discount.value()
         s = self.switch_above.value()
         m = self.max_cut.value()
+        f3 = self.c.key("calcprice_key")
         for row in (self.discount_row, self.switch_row, self.max_row):
             row.hint.setVisible(True)
-        self.discount_row.hint.setText(f"How much each F3 press lowers a price. At {d}%, 100 becomes {100 - d}.")
+        self.discount_row.hint.setText(f"How much each {f3} press lowers a price. At {d}%, 100 becomes {100 - d}.")
         example = self._switch_example()
         self.switch_row.hint.setText(
             f"Prices are whole numbers, so small ones can't drop by exactly {d}%: 2 can only go to 1, a 50% cut. "
-            f"When the cut in the item's own currency would be more than {s}%, F3 uses a cheaper currency from your list instead"
+            f"When the cut in the item's own currency would be more than {s}%, {f3} uses a cheaper currency from your list instead"
             + (f" (today, {example})." if example else ".")
         )
         extra = " The minimum discount can go past this." if self.min_toggle.isChecked() else ""
         self.max_row.hint.setText(
-            f"F3 never lowers a price by more than {m}% in one press. If no currency in your list gets that close, "
+            f"{f3} never lowers a price by more than {m}% in one press. If no currency in your list gets that close, "
             f"it leaves the price alone; time to vendor it.{extra}"
         )
+        self.endings_row.hint.setText(ending_hint(self.endings.value(), d))
 
     def _on_endings(self, value: str) -> None:
         """Save the price ending style and update its hint.
@@ -814,8 +887,8 @@ class PricingPage(Page):
             None
 
         """
-        self.endings_row.hint.setText(ENDING_HINTS[value])
         self._save(price_endings=value)
+        self.endings_row.hint.setText(ending_hint(value, self.discount.value()))
 
 
 # ----- Currencies -----------------------------------------------------------------------------------
@@ -943,11 +1016,10 @@ class CurrencyListView(QWidget):
             cy = ry + self.ROW_H / 2
             if i:
                 hline(p, 16, w, ry)
-            theme.text(p, 18, cy + 4.5, f"{i + 1}", font(12, tnum=True), INK3)
-            draw_orb(p, self.c.icons, cid, 46, cy, 26)
-            nw = theme.text(p, 68, cy + 5, currency_name(cid), font(13.5, QFont.Weight.Medium), INK)
+            draw_orb(p, self.c.icons, cid, 30, cy, 26)
+            nw = theme.text(p, 52, cy + 5, currency_name(cid), font(13.5, QFont.Weight.Medium), INK)
             if prices.is_low_volume(cid):
-                theme.tag(p, 68 + nw + 8, cy, "Low volume", AMBER)
+                theme.tag(p, 52 + nw + 8, cy, "Low volume", AMBER)
             per = self.c.value_in(cid)
             if per is None:
                 value_text = "No price"
@@ -979,10 +1051,29 @@ class CurrenciesPage(Page):
 
         """
         super().__init__(
-            "Currencies", "Sorted by live price, most valuable first. F3 can convert down this list."
+            "Currencies",
+            "F3 only switches between currencies on this list, most valuable first. "
+            "Items in other currencies are lowered in their own currency.",
         )
         self.c = controller
         sm = controller.settings_manager
+
+        league = Panel()
+        self.league_combo = ChevronCombo()
+        self.league_combo.setFont(font(13))
+        self.league_combo.setMinimumWidth(180)
+        refresh = button("Refresh", on_click=lambda: (controller.refresh_leagues(), controller.refresh_prices(force=True)))
+        lcontrols = QWidget()
+        llay = QHBoxLayout(lcontrols)
+        llay.setContentsMargins(0, 0, 0, 0)
+        llay.setSpacing(8)
+        llay.addWidget(self.league_combo)
+        llay.addWidget(refresh)
+        league.add_row("League", "Prices and the order below come from poe.ninja for this league.", lcontrols)
+        self.autoupdate = Toggle(checked=sm.settings.currency.autoupdate)
+        league.add_row("Update prices automatically", "Download new prices when they're over an hour old.", self.autoupdate)
+        self.league_panel = self.add(league)
+
         self.list_view = self.add(CurrencyListView(controller, self._remove))
 
         adder = Panel()
@@ -998,22 +1089,6 @@ class CurrenciesPage(Page):
         self.add_row = adder.add_row("Add a currency", "", controls)
         self.add_row.hint.setVisible(True)
         self.add(adder)
-
-        league = Panel()
-        self.league_combo = ChevronCombo()
-        self.league_combo.setFont(font(13))
-        self.league_combo.setMinimumWidth(180)
-        refresh = button("Refresh", on_click=lambda: (controller.refresh_leagues(), controller.refresh_prices(force=True)))
-        lcontrols = QWidget()
-        llay = QHBoxLayout(lcontrols)
-        llay.setContentsMargins(0, 0, 0, 0)
-        llay.setSpacing(8)
-        llay.addWidget(self.league_combo)
-        llay.addWidget(refresh)
-        league.add_row("League", "Prices come from poe.ninja.", lcontrols)
-        self.autoupdate = Toggle(checked=sm.settings.currency.autoupdate)
-        league.add_row("Update prices automatically", "Download new prices when they're over an hour old.", self.autoupdate)
-        self.add(league)
         self.finish()
 
         self.add_combo.currentIndexChanged.connect(self._update_add_hint)
@@ -1050,7 +1125,7 @@ class CurrenciesPage(Page):
         """
         league = self.league_combo.currentText()
         if league and league != self.c.settings_manager.settings.currency.active_league:
-            self.c.settings_manager.update("currency", active_league=league)
+            self.c.choose_league(league)
 
     def _available(self) -> list[str]:
         """Return currencies that can be added, most valuable first.
@@ -1151,14 +1226,18 @@ HOTKEYS = (
     ("rightclick_key", "Open price", "Right-clicks the item to open its price dialog."),
     ("calcprice_key", "Reprice", "Pastes the new price, switches currency if needed, and confirms."),
     ("enter_key", "Confirm", ""),  # hint set by HotkeysPage._update_confirm
-    ("stop_key", "Pause hotkeys", "Turns the hotkeys off until you turn them back on."),
+    ("stop_key", "Pause hotkeys", "Turns the hotkeys off. Switch them back on at the bottom of the sidebar."),
+)
+
+
+HOTKEYS_SUBTITLE = (
+    "Hover an item in your shop, then press them in order. Keys only work while Path of Exile 2 is the active window. "
+    "Click a key to change it."
 )
 
 
 class HotkeysPage(Page):
-    """Key bindings."""
-
-    open_pricing = pyqtSignal()  # the "Confirm with F3" link was clicked
+    """Key bindings, plus how the reprice key confirms and pastes."""
 
     def __init__(self, controller: Controller) -> None:
         """Create the page.
@@ -1170,8 +1249,9 @@ class HotkeysPage(Page):
             None
 
         """
-        super().__init__("Hotkeys", "Hover an item in your shop, then press them in order. Click a key to change it.")
+        super().__init__("Hotkeys", HOTKEYS_SUBTITLE)
         sm = controller.settings_manager
+        lg = sm.settings.logic
         keys = Panel()
         self.fields: dict[str, HotkeyField] = {}
         self.rows: dict[str, SettingRow] = {}
@@ -1180,12 +1260,19 @@ class HotkeysPage(Page):
             field.captured.connect(lambda value, n=name: self._save(sm, n, value))
             self.rows[name] = keys.add_row(label, hint, field)
             self.fields[name] = field
+            if name == "calcprice_key":
+                self._add_reprice_options(keys, lg.enter_after_calcprice, lg.price_delay)
         self.add(keys)
-        confirm_hint = self.rows["enter_key"].hint
-        confirm_hint.setTextFormat(Qt.TextFormat.RichText)
-        confirm_hint.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        confirm_hint.linkActivated.connect(lambda _link: self.open_pricing.emit())
         self._sm = sm
+
+        def save(**changes: object) -> None:
+            try:
+                sm.update("logic", **changes)
+            except ValueError:
+                logger.warning("Invalid reprice setting: %s", changes)
+
+        self.enter_toggle.toggled.connect(lambda v: save(enter_after_calcprice=v))
+        self.delay.valueChanged.connect(lambda v: save(price_delay=round(v, 2)))
         self._update_confirm()
         note = Label(
             "Each key does one thing in the game, as GGG's third-party rules require, so copy, open and reprice stay separate.",
@@ -1197,6 +1284,38 @@ class HotkeysPage(Page):
         self.add(note)
         self.finish()
         sm.settings_changed.connect(self._on_setting)
+
+    def _add_reprice_options(self, panel: Panel, confirms: bool, delay: float) -> None:  # noqa: FBT001
+        """Add the reprice key's own options under it: confirm with Enter, and the paste delay.
+
+        Args:
+            panel (Panel): The hotkeys panel.
+            confirms (bool): Whether the reprice key also presses Enter.
+            delay (float): Seconds to wait before pasting.
+
+        Returns:
+            None
+
+        """
+        self.enter_toggle = Toggle(checked=confirms)
+        self.confirm_row = panel.add_row("Reprice also confirms", "Presses Enter after pasting, so you don't need the Confirm key.", self.enter_toggle)
+        self.delay = QDoubleSpinBox()
+        self.delay.setRange(0.1, 5.0)
+        self.delay.setSingleStep(0.05)
+        self.delay.setDecimals(2)
+        self.delay.setSuffix(" s")
+        self.delay.setValue(delay)
+        self.delay.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.delay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.delay.setFont(font(13, tnum=True))
+        self.delay.setFixedWidth(92)
+        self.delay.setKeyboardTracking(False)
+        guard_wheel(self.delay)
+        self.delay_row = panel.add_row("Paste delay", "Wait before pasting. Raise it if prices sometimes don't paste.", self.delay)
+        for row in (self.confirm_row, self.delay_row):
+            lay = row.layout()
+            if lay is not None:
+                lay.setContentsMargins(36, 9, 16, 9)  # indented: options of the reprice key
 
     def _save(self, sm: object, name: str, value: str) -> None:
         """Save a new binding, refusing one that another hotkey already uses.
@@ -1217,7 +1336,7 @@ class HotkeysPage(Page):
             self.subtitle.set_color(DANGER)
             self.fields[name].set_key(keys[name])
             return
-        self.subtitle.setText("Hover an item in your shop, then press them in order. Click a key to change it.")
+        self.subtitle.setText(HOTKEYS_SUBTITLE)
         self.subtitle.set_color(INK3)
         sm.update("keys", **{name: value})  # type: ignore[attr-defined]
 
@@ -1235,11 +1354,13 @@ class HotkeysPage(Page):
         section, _, name = field.partition(".")
         if section == "keys" and name in self.fields:
             self.fields[name].set_key(str(value))
+        if field == "logic.enter_after_calcprice":
+            self.enter_toggle.set_checked_quietly(bool(value))
         if field in {"logic.enter_after_calcprice", "keys.calcprice_key"}:
             self._update_confirm()
 
     def _update_confirm(self) -> None:
-        """Turn the Confirm key off while F3 already presses Enter, with a link to that setting.
+        """Turn the Confirm key off while the reprice key already presses Enter.
 
         Returns:
             None
@@ -1247,14 +1368,13 @@ class HotkeysPage(Page):
         """
         keys = self._sm.settings.keys
         f3_confirms = self._sm.settings.logic.enter_after_calcprice
-        link = f'<a href="pricing" style="color:{INK2.name()}; text-decoration:underline;">Confirm with F3</a>'
         row = self.rows["enter_key"]
         field = self.fields["enter_key"]
         if f3_confirms:
-            row.hint.setText(f"Not needed: {key_label(keys.calcprice_key)} already presses Enter ({link} is on in Pricing).")
-            field.setToolTip("Off while \u201cConfirm with F3\u201d is on.")
+            row.hint.setText(f"Not needed: {key_label(keys.calcprice_key)} already presses Enter (\u201cReprice also confirms\u201d is on).")
+            field.setToolTip("Off while \u201cReprice also confirms\u201d is on.")
         else:
-            row.hint.setText(f"Presses Enter in the price dialog. Turn on {link} in Pricing to skip this key.")
+            row.hint.setText("Presses Enter in the price dialog to save the new price.")
             field.setToolTip("Click, then press the new key. Esc cancels.")
         row.hint.setVisible(True)
         field.setEnabled(not f3_confirms)
@@ -1291,15 +1411,33 @@ class WindowPage(Page):
         self.start_min = Toggle(checked=g.start_minimized)
         self.autostart = Toggle(checked=g.start_with_windows)
         self.toast = Toggle(checked=g.show_toast)
-        behaviour.add_row("Always on top", "Keep this window above the game and other windows.", self.on_top)
-        behaviour.add_row("Minimize to tray", "Hide in the system tray instead of the taskbar.", self.to_tray)
-        behaviour.add_row("Start minimized", "Start hidden in the tray, with hotkeys on.", self.start_min)
-        auto_hint = "Start PoEMarcut when you sign in to Windows."
+        self.rows: dict[str, SettingRow] = {}
+        self.rows["always_on_top"] = behaviour.add_row(
+            "Always on top",
+            "Keep this window above other windows. Over the game it only shows in windowed or borderless mode.",
+            self.on_top,
+        )
+        self.rows["minimize_to_tray"] = behaviour.add_row(
+            "Minimize to tray",
+            "The \u2013 button hides PoEMarcut in the system tray instead of the taskbar. "
+            "Click the tray icon to bring it back. \u00d7 always quits.",
+            self.to_tray,
+        )
+        self.rows["start_minimized"] = behaviour.add_row(
+            "Start minimized",
+            "Open hidden in the tray, with hotkeys on. Click the tray icon to show the window.",
+            self.start_min,
+        )
+        auto_hint = "Open PoEMarcut hidden in the tray, with hotkeys on, when you sign in to Windows."
         if not startup.is_supported():
             auto_hint = "Only available on Windows."
             self.autostart.setEnabled(False)
-        behaviour.add_row("Start with Windows", auto_hint, self.autostart)
-        behaviour.add_row("Pop-up after reprice", "Show the new price near the cursor for a moment.", self.toast)
+        self.rows["start_with_windows"] = behaviour.add_row("Start with Windows", auto_hint, self.autostart)
+        self.rows["show_toast"] = behaviour.add_row(
+            "Pop-ups for copies and new prices",
+            "Show what was copied and the new price near the cursor for a moment. Problems always show, even with this off.",
+            self.toast,
+        )
         self.add(behaviour)
         self.finish()
 

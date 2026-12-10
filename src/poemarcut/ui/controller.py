@@ -5,6 +5,8 @@ GUI thread through Qt signals.
 """
 
 import logging
+import re
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -15,11 +17,34 @@ from poemarcut.currency import PriceData
 from poemarcut.history import Entry, History
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui.fmt import clock, fmt_age
-from poemarcut.ui.widgets import IconStore
+from poemarcut.ui.widgets import IconStore, key_label
 
 logger = logging.getLogger(__name__)
 
 RECENT_LIMIT = 8  # rows in the Overview's Recent list
+DEFAULT_LEAGUE = "Standard"
+# A league whose name has one of these words isn't the current trade league most players want.
+NON_CHALLENGE_WORDS = frozenset({"standard", "hardcore", "hc", "ssf", "ruthless"})
+VALUE_UNIT = "divine"  # history values are stored in divines
+
+
+def pick_current_league(leagues: Sequence[str]) -> str | None:
+    """Return the first league that isn't Standard, Hardcore, SSF or Ruthless.
+
+    poe.ninja lists the current challenge league first, so this is usually it.
+
+    Args:
+        leagues (Sequence[str]): League names, current ones first.
+
+    Returns:
+        str | None: The league, or None if every league is a permanent or special one.
+
+    """
+    for name in leagues:
+        words = set(re.findall(r"[a-z0-9]+", name.lower()))
+        if words and not words & NON_CHALLENGE_WORDS:
+            return name
+    return None
 
 
 def refresh_message(data: PriceData) -> tuple[str, str]:
@@ -56,7 +81,7 @@ class Controller(QObject):
     refreshing_changed = pyqtSignal(bool)
     history_changed = pyqtSignal()
 
-    _prices_loaded = pyqtSignal(object)
+    _prices_loaded = pyqtSignal(object, bool)  # PriceData, whether the Refresh button asked for it
     _leagues_loaded = pyqtSignal(object)
     _update_checked = pyqtSignal(object)
     _event_from_worker = pyqtSignal(object)
@@ -82,7 +107,8 @@ class Controller(QObject):
         self.last_copied: HotkeyEvent | None = None
         self.hotkeys_enabled = False
         self.refreshing = False
-        self._manual_refresh = False
+        self._pending_refreshes = 0
+        self._auto_league = False
         self.update_result: update.UpdateResult | None = None
         self.checking_update = False
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-net")
@@ -140,8 +166,8 @@ class Controller(QObject):
         """
         cur = self.settings_manager.settings.currency
         league, autoupdate = cur.active_league, cur.autoupdate
+        self._pending_refreshes += 1
         self.refreshing = True
-        self._manual_refresh = force
         self.refreshing_changed.emit(True)  # noqa: FBT003
 
         def work() -> None:
@@ -150,23 +176,27 @@ class Controller(QObject):
             except Exception:  # never leave the GUI waiting
                 logger.exception("Loading prices failed")
                 data = PriceData(league=league, fetch_failed=True)
-            self._prices_loaded.emit(data)
+            self._prices_loaded.emit(data, force)
 
         self._executor.submit(work)
 
-    def _on_prices_loaded(self, data: PriceData) -> None:
+    def _on_prices_loaded(self, data: PriceData, manual: bool = False) -> None:  # noqa: FBT001, FBT002
         """Apply prices that finished loading.
+
+        Each load carries whether the Refresh button asked for it, because loads queue up: an automatic
+        load finishing first must not report or end a manual one still waiting.
 
         Args:
             data (PriceData): Loaded prices.
+            manual (bool): The Refresh button asked for this load, so report the result.
 
         Returns:
             None
 
         """
-        self.refreshing = False
-        manual, self._manual_refresh = self._manual_refresh, False
-        self.refreshing_changed.emit(False)  # noqa: FBT003
+        self._pending_refreshes = max(0, self._pending_refreshes - 1)
+        self.refreshing = self._pending_refreshes > 0
+        self.refreshing_changed.emit(self.refreshing)
         if data.league != self.settings_manager.settings.currency.active_league:
             return  # the league changed while loading
         self._apply_prices(data)
@@ -216,13 +246,21 @@ class Controller(QObject):
         except (LookupError, ValueError):
             return None
 
-    def preview(self, price: int, currency_id: str | None, currencies: list[str] | None = None) -> logic.Reprice | None:
+    def preview(
+        self,
+        price: int,
+        currency_id: str | None,
+        currencies: list[str] | None = None,
+        *,
+        use_minimum: bool = True,
+    ) -> logic.Reprice | None:
         """Work out what F3 would do with a price, using the shown prices.
 
         Args:
             price (int): Current price.
             currency_id (str | None): Current currency.
             currencies (list[str] | None): Currencies to allow (defaults to the user's list).
+            use_minimum (bool): Apply the minimum discount setting (False to show the other settings on their own).
 
         Returns:
             logic.Reprice | None: The new price, or None if it can't go lower.
@@ -241,7 +279,7 @@ class Controller(QObject):
             discount_percent=s.logic.discount_percent,
             max_actual_discount=s.logic.max_actual_discount,
             switch_currency_above=s.logic.switch_currency_above,
-            minimum_discount=s.logic.minimum_discount,
+            minimum_discount=s.logic.minimum_discount if use_minimum else None,
             minimum_discount_currency=s.logic.minimum_discount_currency,
             price_endings=s.logic.price_endings,
             get_exchange_rate=rate,
@@ -272,9 +310,41 @@ class Controller(QObject):
             return
         cur = self.settings_manager.settings.currency
         merged = list(dict.fromkeys([*leagues, cur.active_league]))
+        changes: dict[str, object] = {}
         if merged != list(cur.leagues):
-            self.settings_manager.update("currency", leagues=merged)
+            changes["leagues"] = merged
+        picked = None
+        if not cur.league_chosen and cur.active_league == DEFAULT_LEAGUE:
+            # First run (or never picked one): use the current league, not Standard.
+            running = currency.current_leagues()  # never auto-pick a league that has ended
+            picked = pick_current_league([name for name in leagues if name in running] if running else leagues)
+            if picked is not None:
+                changes.update(active_league=picked, league_chosen=True)
+        if changes:
+            self._auto_league = True
+            try:
+                self.settings_manager.update("currency", **changes)  # a new active league reloads prices
+            finally:
+                self._auto_league = False
         self.leagues_changed.emit(merged)
+        if picked is not None:
+            self.notify.emit(f"Using {picked} prices, the current league. You can change the league any time.", "ok")
+
+    def choose_league(self, name: str) -> None:
+        """Use a league the user picked (and stop picking one for them).
+
+        Args:
+            name (str): League name.
+
+        Returns:
+            None
+
+        """
+        name = name.strip()
+        cur = self.settings_manager.settings.currency
+        if not name or (name == cur.active_league and cur.league_chosen):
+            return
+        self.settings_manager.update("currency", active_league=name, league_chosen=True)
 
     def check_update(self) -> None:
         """Check GitHub for a newer release in the background.
@@ -371,9 +441,11 @@ class Controller(QObject):
         """
         if event.kind == "copied":
             self.last_copied = event
-        elif event.kind == "repriced":
+        else:
+            # The hotkeys forget the copied item after any reprice, warning or error, so stop showing it.
             self.last_copied = None
-            self._record(event)
+            if event.kind == "repriced":
+                self._record(event)
         self.event_received.emit(event)
 
     # ----- history -------------------------------------------------------------------------------
@@ -389,20 +461,24 @@ class Controller(QObject):
         return self.history.recent(RECENT_LIMIT)
 
     def _value(self, price: int | None, currency_id: str | None) -> float | None:
-        """Return a price's value in the primary currency with the shown prices.
+        """Return a price's value in divines with the shown prices.
+
+        poe.ninja's values are in the league's primary currency, which isn't always the Divine Orb.
 
         Args:
             price (int | None): Price.
             currency_id (str | None): Currency id.
 
         Returns:
-            float | None: Value, or None if unknown.
+            float | None: Value in divines, or None if unknown.
 
         """
-        info = self.prices.currencies.get(currency_id or "")
-        if price is None or info is None:
+        if price is None or not currency_id:
             return None
-        return price * info.value
+        try:
+            return price * self.prices.rate(currency_id, VALUE_UNIT)
+        except (LookupError, ValueError):
+            return None
 
     def _record(self, event: HotkeyEvent) -> None:
         """Save a reprice to the history.
@@ -455,6 +531,18 @@ class Controller(QObject):
         self.history.export_csv(path)
         self.notify.emit(f"Saved {len(self.history.entries)} reprices to {path.name}.", "ok")
 
+    def key(self, name: str) -> str:
+        """Return a hotkey's display label, e.g. "F3" for "calcprice_key".
+
+        Args:
+            name (str): KeySettings field name.
+
+        Returns:
+            str: The bound key as shown to the user.
+
+        """
+        return key_label(str(getattr(self.settings_manager.settings.keys, name, "")))
+
     # ----- settings ------------------------------------------------------------------------------
 
     def _on_setting_changed(self, field: str, _value: object) -> None:
@@ -469,8 +557,11 @@ class Controller(QObject):
 
         """
         if field == "currency.active_league":
-            self.prices = PriceData(league=self.settings_manager.settings.currency.active_league)
+            cur = self.settings_manager.settings.currency
+            self.prices = PriceData(league=cur.active_league)
             self.prices_changed.emit()
             self.refresh_prices()
+            if not self._auto_league and not cur.league_chosen:
+                self.settings_manager.update("currency", league_chosen=True)  # the user picked it
         elif field.startswith(("currency.currencies", "logic.")):
             self.prices_changed.emit()

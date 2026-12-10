@@ -57,7 +57,7 @@ from poemarcut.ui.pages import (
 from poemarcut.ui.snackbar import Snackbar
 from poemarcut.ui.theme import HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
 from poemarcut.ui.toast import Toast
-from poemarcut.ui.widgets import Toggle, key_label
+from poemarcut.ui.widgets import Toggle
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ SHADOW = 16  # transparent margin around the window for its shadow (and edge res
 CORNER = 12
 TITLE_H = 44
 SIDEBAR_W = 196
+# Hotkey events whose pop-up the "show pop-up" setting may turn off; warnings and errors always show.
+TOAST_OPTIONAL_KINDS = frozenset({"copied", "repriced"})
 RESIZE_BAND = 8
 MIN_SIZE = QSize(780, 560)
 PAGES = (
@@ -518,10 +520,22 @@ class Sidebar(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(LIVE if on else INK3)
         p.drawEllipse(dot, 3, 3)
-        stop = key_label(self.c.settings_manager.settings.keys.stop_key)
-        theme.text(p, card.left() + 27, card.top() + 22, "Hotkeys on" if on else "Hotkeys off", font(12.5, QFont.Weight.Medium), INK)
-        theme.text(p, card.left() + 27, card.top() + 38, f"{stop} to pause" if on else "Paused", font(11.5), INK3)
+        title, sub = self.status_text()
+        theme.text(p, card.left() + 27, card.top() + 22, title, font(12.5, QFont.Weight.Medium), INK)
+        theme.text(p, card.left() + 27, card.top() + 38, sub, font(11.5), INK3)
         p.end()
+
+    def status_text(self) -> tuple[str, str]:
+        """Return the hotkey card's two lines.
+
+        Returns:
+            tuple[str, str]: Title and sub line, e.g. ("Hotkeys on", "F6 to pause").
+
+        """
+        if self.c.hotkeys_enabled:
+            stop = self.c.key("stop_key")
+            return "Hotkeys on", f"{stop} to pause" if stop else "Switch off to pause"
+        return "Hotkeys paused", "Switch on to resume"
 
 
 class MainWindow(QWidget):
@@ -586,7 +600,6 @@ class MainWindow(QWidget):
         self.title_bar.minimize_clicked.connect(self.minimize)
         self.sidebar.page_selected.connect(self.show_page)
         self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
-        self.hotkeys.open_pricing.connect(self._show_confirm_setting)
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
@@ -612,18 +625,8 @@ class MainWindow(QWidget):
 
         """
         self.stack.setCurrentIndex(index)
+        self.snackbar.raise_()  # switching raises the new page, which would cover a message still showing
         self.sidebar.set_current(index)
-
-    def _show_confirm_setting(self) -> None:
-        """Open Pricing and scroll to the "Confirm with F3" switch.
-
-        Returns:
-            None
-
-        """
-        self.show_page(self.pages.index(self.pricing))
-        self.pricing.ensureWidgetVisible(self.pricing.enter_toggle)
-        self.pricing.enter_toggle.setFocus()
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         """Create the tray icon and its menu.
@@ -666,7 +669,9 @@ class MainWindow(QWidget):
             None
 
         """
-        if not self.sm.settings.gui.show_toast:
+        # The pop-up switch only covers the routine "copied"/"repriced" confirmations; warnings and errors
+        # (dialog not open, price not readable, ...) always show, or the hotkey would seem to do nothing.
+        if event.kind in TOAST_OPTIONAL_KINDS and not self.sm.settings.gui.show_toast:
             return
         self.toast.show_event(event)
 
@@ -683,6 +688,8 @@ class MainWindow(QWidget):
         """
         if field == "gui.always_on_top":
             self._apply_on_top(bool(value))
+        elif field == "keys.stop_key":
+            self.sidebar.update()  # the card names the pause key
 
     def _apply_on_top(self, on_top: bool) -> None:  # noqa: FBT001
         """Keep the window above others, or not.

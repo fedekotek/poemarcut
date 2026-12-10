@@ -10,7 +10,7 @@ from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QFont, QPainter, QPaintEvent
 from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QSizePolicy, QWidget
 
-from poemarcut.history import Entry, day_label
+from poemarcut.history import STUCK_AFTER, STUCK_DAYS, Entry, day_label
 from poemarcut.keyboard import currency_name
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
@@ -175,7 +175,10 @@ class HistoryList(QWidget):
         w = self.width()
         theme.panel(p, QRectF(self.rect()))
         if not self.rows:
-            msg = f"Nothing matches “{self.query}”." if self.query else "No reprices yet. Every price F3 lowers is saved here."
+            if self.query:
+                msg = f"Nothing matches “{self.query}”."
+            else:
+                msg = f"No reprices yet. Every price {self.c.key('calcprice_key')} lowers is saved here."
             theme.text(p, 16, 43, msg, font(12.5), INK3)
             p.end()
             return
@@ -224,7 +227,9 @@ class StuckView(QWidget):
         self.items: tuple[tuple[str, int, Entry], ...] = ()
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         controller.icons.icon_ready.connect(lambda _id: self.update())
-        self.refresh()
+        # Not refreshed here: showing a widget before it has a parent opens it as its own window.
+        # HistoryPage refreshes it once it's in the page.
+        self.setVisible(False)
 
     def refresh(self) -> None:
         """Re-read the stuck items; hide when there are none.
@@ -253,7 +258,9 @@ class StuckView(QWidget):
         w = self.width()
         theme.panel(p, QRectF(self.rect()))
         theme.text(p, 16, 25, "Repriced most", font(13, QFont.Weight.Medium), INK)
-        theme.text(p, 16, 42, "Lowered 3 times or more. If they still don't sell, try a bigger cut or vendor them.", font(12), INK3)
+        hint = f"Lowered {STUCK_AFTER}+ times in the last {STUCK_DAYS} days. If they still don't sell, try a bigger cut or vendor them."
+        p.setFont(font(12))
+        theme.text(p, 16, 42, p.fontMetrics().elidedText(hint, Qt.TextElideMode.ElideRight, max(0, w - 32)), font(12), INK3)
         hline(p, 16, w, self.HEAD_H)
         t = now()
         for i, (name, count, latest) in enumerate(self.items):
@@ -283,8 +290,9 @@ class HistoryPage(Page):
             None
 
         """
-        super().__init__("History", "Every price F3 lowered, saved on this PC.")
+        super().__init__("History", "")
         self.c = controller
+        self._show_keys()
         self.export_button = button("Export CSV", on_click=self._export)
         self.export_button.setToolTip("Save the whole history as a spreadsheet file")
         self.clear_button = button("Clear history", on_click=self._clear)
@@ -317,7 +325,32 @@ class HistoryPage(Page):
 
         self.search.textChanged.connect(self._on_search)
         controller.history_changed.connect(self.refresh)
+        controller.settings_manager.settings_changed.connect(self._on_setting_changed)
         self.refresh()
+
+    def _show_keys(self) -> None:
+        """Name the user's reprice key in the subtitle.
+
+        Returns:
+            None
+
+        """
+        self.subtitle.setText(f"Every price {self.c.key('calcprice_key')} lowered, saved on this PC.")
+
+    def _on_setting_changed(self, field: str, _value: object) -> None:
+        """Rename the reprice key when the hotkeys change.
+
+        Args:
+            field (str): "section.field" that changed.
+            _value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if field.startswith("keys."):
+            self._show_keys()
+            self.list.update()
 
     def refresh(self) -> None:
         """Re-read the history.

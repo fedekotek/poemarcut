@@ -151,6 +151,10 @@ class CurrencySettings(BaseModel):
     autoupdate: bool = Field(default=True, description="Download fresh prices from poe.ninja when they are over an hour old")
     leagues: list[str] = Field(default_factory=lambda: ["Standard"], description="Known PoE2 trade leagues")
     active_league: str = Field(default="Standard", description="League whose prices are used")
+    league_chosen: bool = Field(
+        default=False,
+        description="The user picked the league; until then the current league is picked for them when the list loads",
+    )
     currencies: list[str] = Field(
         default_factory=lambda: ["divine", "chaos", "exalted"],
         description="Currencies F3 may price in. Order doesn't matter: they're sorted by live value",

@@ -491,8 +491,11 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
     currency_settings = settings_manager.settings.currency
     currencies = list(currency_settings.currencies)
 
-    # Copy the (pre-selected) price in the dialog
+    # Copy the (pre-selected) price in the dialog. Clear the clipboard first so that, if nothing is
+    # copied (no dialog open), an old number left on the clipboard isn't mistaken for the price.
+    pyperclip.copy("")
     pyautogui.hotkey("ctrl", "c")
+    time.sleep(_ITEM_COPY_DELAY)  # give the game time to put the price on the clipboard
     with _state_lock:
         last_price, last_cur_type, item_name = _last_price, _last_type, _last_item_name
 

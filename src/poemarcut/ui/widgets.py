@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    QEvent,
     QObject,
     QPointF,
     QRectF,
@@ -560,6 +561,45 @@ class Segmented(QWidget):
         p.end()
 
 
+class _WheelGuard(QObject):
+    """Event filter that stops the mouse wheel from changing a field unless it has keyboard focus."""
+
+    def eventFilter(self, obj: QObject | None, event: QEvent | None) -> bool:  # noqa: N802
+        """Swallow wheel events for an unfocused field and pass them on to its parent.
+
+        Args:
+            obj (QObject | None): The guarded field.
+            event (QEvent | None): The event.
+
+        Returns:
+            bool: True when the field must not see the event.
+
+        """
+        if event is not None and event.type() == QEvent.Type.Wheel and isinstance(obj, QWidget) and not obj.hasFocus():
+            # Returning True keeps the field from handling it; ignore() lets Qt hand it to the parent, so
+            # the page scrolls instead of the value changing under the cursor.
+            event.ignore()
+            return True
+        return False
+
+
+def guard_wheel(widget: QWidget) -> QWidget:
+    """Make a number box or dropdown ignore the mouse wheel until it is clicked or tabbed into.
+
+    Scrolling a page over a field then scrolls the page instead of changing the setting.
+
+    Args:
+        widget (QWidget): Field to guard (QSpinBox, QDoubleSpinBox, QComboBox, ...).
+
+    Returns:
+        QWidget: The same widget, for chaining.
+
+    """
+    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # WheelFocus would let the wheel itself focus it
+    widget.installEventFilter(_WheelGuard(widget))
+    return widget
+
+
 def spin_box(value: int, minimum: int, maximum: int, suffix: str = "", *, special: str = "") -> QSpinBox:
     """Create a right-aligned integer field without arrows.
 
@@ -585,6 +625,7 @@ def spin_box(value: int, minimum: int, maximum: int, suffix: str = "", *, specia
     box.setFont(font(13, tnum=True))
     box.setFixedWidth(92)
     box.setKeyboardTracking(False)
+    guard_wheel(box)
     return box
 
 
@@ -610,6 +651,7 @@ class CurrencyCombo(QComboBox):
         self.setMinimumWidth(200)
         self.set_currencies(currency_ids, selected)
         store.icon_ready.connect(self._refresh_icon)
+        guard_wheel(self)
 
     def set_currencies(self, currency_ids: Sequence[str], selected: str | None = None) -> None:
         """Replace the listed currencies.
@@ -675,6 +717,19 @@ class CurrencyCombo(QComboBox):
 
 class ChevronCombo(QComboBox):
     """A plain dropdown with a painted chevron."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """Create the dropdown.
+
+        Args:
+            parent (QWidget | None): Parent widget.
+
+        Returns:
+            None
+
+        """
+        super().__init__(parent)
+        guard_wheel(self)
 
     def paintEvent(self, event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the normal combo box plus a chevron.

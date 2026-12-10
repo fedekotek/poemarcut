@@ -41,6 +41,28 @@ def compact(n: float) -> str:
     return f"{n:,.0f}"
 
 
+VALUE_UNIT_NAME = "Divine"  # history values are in divines
+
+
+def fmt_divines(value: float) -> str:
+    """Format an amount of divines without the unit.
+
+    Args:
+        value (float): Divines.
+
+    Returns:
+        str: e.g. "0", "0.42", "12.5", "1,284".
+
+    """
+    if value <= 0:
+        return "0"
+    if value >= 100:  # noqa: PLR2004
+        return f"{value:,.0f}"
+    if value >= 10:  # noqa: PLR2004
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
 def fmt_value(value: float) -> str:
     """Format a value in divines.
 
@@ -48,14 +70,10 @@ def fmt_value(value: float) -> str:
         value (float): Divines.
 
     Returns:
-        str: e.g. "0.42 div", "12.5 div".
+        str: e.g. "0.42 Divine", "12.5 Divine".
 
     """
-    if value >= 100:  # noqa: PLR2004
-        return f"{value:,.0f} div"
-    if value >= 10:  # noqa: PLR2004
-        return f"{value:.1f} div"
-    return f"{value:.2f} div"
+    return f"{fmt_divines(value)} {VALUE_UNIT_NAME}"
 
 
 @dataclass(frozen=True)
@@ -67,6 +85,8 @@ class Tile:
         value: The number, formatted.
         sub: A short line under the number.
         spark: Optional counts for a small bar sparkline (oldest first, the last bar highlighted).
+        sub_short: Shorter line used when `sub` doesn't fit the tile.
+        unit: Unit drawn small after the number, e.g. "Divine".
 
     """
 
@@ -74,6 +94,8 @@ class Tile:
     value: str
     sub: str = ""
     spark: tuple[int, ...] = ()
+    sub_short: str = ""
+    unit: str = ""
 
 
 def overview_tiles(stats: Stats, session_start: float) -> list[Tile]:
@@ -91,11 +113,17 @@ def overview_tiles(stats: Stats, session_start: float) -> list[Tile]:
     first_at = local_time(stats.first_at) if stats.first_at else None
     first = f"{first_at.day} {first_at.strftime('%b')}" if first_at else ""
     avg = f"{MINUS}{stats.avg_cut:.0f}%" if stats.avg_cut is not None else "\u2013"
+    if stats.avg_scope == "session":
+        avg_sub, avg_short = f"this session \u00b7 {stats.switched} of {stats.session} switched currency", "this session"
+    elif stats.avg_scope == "all":
+        avg_sub, avg_short = "all time", ""
+    else:
+        avg_sub, avg_short = "no reprices yet", ""
     return [
-        Tile("This session", compact(stats.session), f"since {since}"),
+        Tile("This session", compact(stats.session), f"app opened {since}" if since else "since the app opened", sub_short=f"since {since}" if since else ""),
         Tile("Today", compact(stats.today), "vs. the last 14 days", stats.per_day),
         Tile("All time", compact(stats.all_time), f"since {first}" if first else "nothing yet"),
-        Tile("Average cut", avg, f"{stats.switched} switched currency" if stats.session else "per reprice"),
+        Tile("Average cut", avg, avg_sub, sub_short=avg_short),
     ]
 
 
@@ -111,8 +139,28 @@ def history_tiles(stats: Stats, session_start: float) -> list[Tile]:
 
     """
     tiles = overview_tiles(stats, session_start)
-    tiles[3] = Tile("Value cut today", fmt_value(stats.value_cut_today), "at that time's prices")
+    tiles[3] = Tile("Given up today", fmt_divines(stats.value_cut_today), "value cut, at that time's prices", sub_short="at that time's prices", unit=VALUE_UNIT_NAME)
     return tiles
+
+
+def fit_text(text: str, short: str, width: float, size: float = 11.5) -> str:
+    """Return `text` if it fits `width`, else `short` if that fits, else the best of them elided.
+
+    Args:
+        text (str): Preferred text.
+        short (str): Shorter fallback ("" for none).
+        width (float): Available width.
+        size (float): Font size.
+
+    Returns:
+        str: Text to draw.
+
+    """
+    fm = QFontMetricsF(font(size))
+    for candidate in (text, short):
+        if candidate and fm.horizontalAdvance(candidate) <= width:
+            return candidate
+    return fm.elidedText(short or text, Qt.TextElideMode.ElideRight, width)
 
 
 class StatsRow(QWidget):
@@ -183,11 +231,12 @@ class StatsRow(QWidget):
             left = x + 16
             theme.text(p, left, 26, tile.label, font(12), INK3)
             vw = theme.text(p, left, 55, tile.value, font(23, QFont.Weight.DemiBold, display=True, tnum=True, track=-0.02), INK)
+            if tile.unit:
+                vw += 5 + theme.text(p, left + vw + 5, 55, tile.unit, font(13), INK3)
             if tile.spark:
                 self._spark(p, QRectF(left + vw + 12, 36, cell_w - vw - 44, 20), tile.spark)
             if tile.sub:
-                sub = QFontMetricsF(font(11.5)).elidedText(tile.sub, Qt.TextElideMode.ElideRight, cell_w - 32)
-                theme.text(p, left, 72, sub, font(11.5), INK3)
+                theme.text(p, left, 72, fit_text(tile.sub, tile.sub_short, cell_w - 32), font(11.5), INK3)
         p.end()
 
     @staticmethod
@@ -252,8 +301,17 @@ def draw_arrow(p: QPainter, x: float, cy: float, length: float = 10.0) -> None:
     p.drawLine(QPointF(x + length - 3, cy + 3), QPointF(x + length, cy))
 
 
-def draw_reprice(p: QPainter, icons: IconStore, x: float, cy: float, right: float, ev: Entry | HotkeyEvent) -> None:  # noqa: PLR0913, PLR0917
-    """Draw "1 Chaos -> 9 Vaal -13%" (or "1 Chaos copied, waiting for F3"), clipped at `right`.
+def draw_reprice(  # noqa: PLR0913, PLR0917
+    p: QPainter,
+    icons: IconStore,
+    x: float,
+    cy: float,
+    right: float,
+    ev: Entry | HotkeyEvent,
+    *,
+    copied_note: str = "copied",
+) -> None:
+    """Draw "1 Chaos -> 9 Vaal -13%" (or "1 Chaos" and `copied_note` for a copy), clipped at `right`.
 
     Args:
         p (QPainter): Painter.
@@ -262,6 +320,7 @@ def draw_reprice(p: QPainter, icons: IconStore, x: float, cy: float, right: floa
         cy (float): Vertical centre.
         right (float): Right limit.
         ev (Entry | HotkeyEvent): What to draw.
+        copied_note (str): Text after a copied price, e.g. "copied \u00b7 now F2, then F3" with the bound keys.
 
     Returns:
         None
@@ -275,7 +334,7 @@ def draw_reprice(p: QPainter, icons: IconStore, x: float, cy: float, right: floa
         x += 20
     if ev.kind == "copied":
         x += theme.text(p, x, base, _amount(ev.old_price, ev.old_currency), font(12.5, QFont.Weight.Medium, tnum=True), INK)
-        theme.text(p, x + 8, base, "copied, waiting for F3", font(12.5), INK3)
+        theme.text(p, x + 8, base, copied_note, font(12.5), INK3)
         p.restore()
         return
     x += theme.text(p, x, base, _amount(ev.old_price, ev.old_currency), font(12.5, tnum=True), INK2)

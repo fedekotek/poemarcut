@@ -106,6 +106,7 @@ def test_stats_counts_session_today_and_all_time(tmp_path: Path) -> None:
 
     assert (s.session, s.today, s.all_time) == (2, 3, 4)
     assert s.avg_cut == 15.0  # session only
+    assert s.avg_scope == "session"
     assert s.switched == 1
     assert len(s.per_day) == history.SPARK_DAYS
     assert s.per_day[-1] == 3
@@ -120,6 +121,71 @@ def test_stats_on_empty_history(tmp_path: Path) -> None:
     s = History(tmp_path / "none.jsonl").stats(now=NOW)
 
     assert (s.session, s.today, s.all_time, s.avg_cut, s.first_at, s.stuck) == (0, 0, 0, None, None, ())
+    assert s.avg_scope == ""
+
+
+def test_average_cut_falls_back_to_all_time_without_session_reprices(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    h.session_start = NOW
+    h.entries = [entry(NOW - 86400, cut_percent=10.0), entry(NOW - 7200, cut_percent=30.0)]
+
+    s = h.stats(now=NOW)
+
+    assert (s.session, s.avg_cut, s.avg_scope, s.switched) == (0, 20.0, "all", 0)
+
+
+def test_only_recent_reprices_count_as_stuck(tmp_path: Path) -> None:
+    h = History(tmp_path / "history.jsonl")
+    old = NOW - (history.STUCK_DAYS + 1) * 86400
+    h.entries = [
+        entry(old, "Sold long ago"),
+        entry(old + 60, "Sold long ago"),
+        entry(old + 120, "Sold long ago"),
+        entry(old, "Mixed"),
+        entry(NOW - 600, "Mixed"),
+        entry(NOW - 60, "Mixed"),
+    ]
+
+    assert h.stats(now=NOW).stuck == ()
+
+    h.entries.append(entry(NOW - 30, "Mixed"))
+    assert [(name, count) for name, count, _latest in h.stats(now=NOW).stuck] == [("Mixed", 3)]
+
+
+def test_load_skips_numbers_that_overflow_or_are_not_finite(tmp_path: Path) -> None:
+    base = {"at": NOW, "old_price": 2, "new_price": 1, "cut_percent": 50}
+    path = tmp_path / "history.jsonl"
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps({**base, "old_price": 1e400}),  # json writes Infinity
+                '{"at": %s, "old_price": 1e400, "new_price": 1, "cut_percent": 1}' % NOW,  # noqa: UP031
+                json.dumps({**base, "cut_percent": float("nan")}),
+                json.dumps({**base, "old_value": float("inf")}),
+                json.dumps({**base, "at": float("inf")}),
+                "[" * 100_000,  # too deep for the JSON parser
+                json.dumps(base),
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    h = History(path)
+    h.load()
+
+    assert len(h.entries) == 1
+    assert h.entries[0].old_price == 2
+
+
+def test_load_survives_invalid_utf8(tmp_path: Path) -> None:
+    path = tmp_path / "history.jsonl"
+    good = json.dumps({"at": NOW, "item_name": "Hate Corona", "old_price": 2, "new_price": 1, "cut_percent": 50})
+    path.write_bytes(b"\xff\xfe garbage \x80\n" + good.encode() + b"\n" + b'{"at": 1, "item_name": "\xe9\n')
+
+    h = History(path)
+    h.load()
+
+    assert [e.item_name for e in h.entries] == ["Hate Corona"]
 
 
 def test_old_entries_are_dropped_when_the_file_grows(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001

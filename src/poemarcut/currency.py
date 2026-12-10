@@ -384,8 +384,23 @@ def get_exchange_rate(league: str, from_currency: str, to_currency: str, *, auto
     return get_prices(league, autoupdate=autoupdate).rate(from_currency, to_currency)
 
 
+_current_leagues: set[str] = set()  # leagues poe.ninja lists as running now, from the last get_leagues()
+
+
+def current_leagues() -> set[str]:
+    """Return the leagues poe.ninja listed as running now in the last downloaded league list.
+
+    Returns:
+        set[str]: League names (empty before the first successful download).
+
+    """
+    return set(_current_leagues)
+
+
 def get_leagues() -> list[str] | None:
     """Return PoE2 trade leagues poe.ninja has prices for, current ones first.
+
+    Also remembers which of them are running now (see `current_leagues`).
 
     Returns:
         list[str] | None: League names, or None if the list couldn't be downloaded.
@@ -401,12 +416,18 @@ def get_leagues() -> list[str] | None:
     if not isinstance(data, dict):
         return None
     names: list[str] = []
+    current: set[str] = set()
     for group in ("economyLeagues", "oldEconomyLeagues"):
         for league in data.get(group) or []:
             if isinstance(league, dict) and league.get("name") and not league.get("isPrivate"):
                 name = str(league["name"])
+                if group == "economyLeagues":
+                    current.add(name)
                 if name not in names:
                     names.append(name)
+    if names:
+        _current_leagues.clear()
+        _current_leagues.update(current)
     return names or None
 
 

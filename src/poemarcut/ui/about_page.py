@@ -12,7 +12,7 @@ from poemarcut.ui.theme import AMBER, HAIR2, INK, INK2, INK3, LIVE
 from poemarcut.ui.widgets import Label, Panel, button
 
 # Quoted word for word from GGG's developer docs ("API Policies and Third-Party Requirements"),
-# each with how PoEMarcut follows it.
+# each with how PoEMarcut follows it. Notes name the user's keys: {copy}, {open} and {price} are filled in.
 POLICY_QUOTES: tuple[tuple[str, str], ...] = (
     (
         (
@@ -23,7 +23,7 @@ POLICY_QUOTES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Each macro invocation must have one set function (it cannot cycle between actions).",
-        "F1 always copies the item, F2 always opens the price dialog, F3 always sets the new price.",
+        "{copy} always copies the item, {open} always opens the price dialog, {price} always sets the new price.",
     ),
     (
         (
@@ -31,13 +31,13 @@ POLICY_QUOTES: tuple[tuple[str, str], ...] = (
             "(sending a single chat message or command counts as one action)."
         ),
         (
-            "That's why copying, opening the dialog and repricing are three separate keys. F3 fills in and confirms "
+            "That's why copying, opening the dialog and repricing are three separate keys. {price} fills in and confirms "
             "one price for one item, the way one chat message is typed and sent."
         ),
     ),
     (
         "Reading from the screen or clipboard may only be performed once per manual key press.",
-        "F1 and F3 each read the clipboard once. Nothing reads the screen or the game's memory.",
+        "{copy} and {price} each read the clipboard once. Nothing reads the screen or the game's memory.",
     ),
     (
         (
@@ -48,6 +48,24 @@ POLICY_QUOTES: tuple[tuple[str, str], ...] = (
     ),
 )
 GGG_NOTICE = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+
+
+def policy_note(note: str, controller: Controller) -> str:
+    """Fill the user's hotkeys into a policy note.
+
+    Args:
+        note (str): Note from `POLICY_QUOTES`, with {copy}, {open} and {price} placeholders.
+        controller (Controller): App state, for the bound keys.
+
+    Returns:
+        str: The note with key names, e.g. "F1 always copies the item, ...".
+
+    """
+    return note.format(
+        copy=controller.key("copyitem_key"),
+        open=controller.key("rightclick_key"),
+        price=controller.key("calcprice_key"),
+    )
 
 
 def update_hint(result: update.UpdateResult | None, *, checking: bool) -> tuple[str, str]:
@@ -203,7 +221,7 @@ class AboutPage(Page):
                 "Use it at your own risk.",
             )
         )
-        self.quotes = [policy.add(QuoteRow(q, n)) for q, n in POLICY_QUOTES]
+        self.quotes = [policy.add(QuoteRow(q, policy_note(n, controller))) for q, n in POLICY_QUOTES]
         policy.add_row(
             "Source",
             "GGG developer docs, “API Policies and Third-Party Requirements”.",
@@ -220,7 +238,24 @@ class AboutPage(Page):
 
         controller.update_status.connect(lambda _r: self._show_update())
         controller.checking_update_changed.connect(lambda _b: self._show_update())
+        controller.settings_manager.settings_changed.connect(self._on_setting_changed)
         self._show_update()
+
+    def _on_setting_changed(self, field: str, _value: object) -> None:
+        """Rename the keys in the policy notes when a hotkey changes.
+
+        Args:
+            field (str): "section.field" that changed.
+            _value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if not field.startswith("keys."):
+            return
+        for row, (_quote, note) in zip(self.quotes, POLICY_QUOTES, strict=True):
+            row.note.setText(policy_note(note, self.c))
 
     def _show_update(self) -> None:
         """Show the latest update check.

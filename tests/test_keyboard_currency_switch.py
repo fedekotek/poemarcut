@@ -247,3 +247,24 @@ def test_unknown_currency_reprice_event_has_no_question_marks(monkeypatch: pytes
     assert event.kind == "repriced"
     assert event.old_currency is None
     assert "?" not in event.message
+
+
+class _NothingHoveredGame(FakeGame):
+    """A game where ctrl+c with no dialog and nothing hovered leaves the clipboard untouched."""
+
+    def _hotkey(self, *keys: str) -> None:
+        if keys == ("ctrl", "c") and not self.dialog_open and not self.item_text:
+            self.hotkeys.append(keys)
+            return
+        super()._hotkey(*keys)
+
+
+def test_f3_ignores_old_number_left_on_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: a number left on the clipboard (e.g. the last F3's paste) was repriced again."""
+    game = _NothingHoveredGame(monkeypatch, item_text="", dialog_price="1")
+    game.clipboard = "90"  # left by the previous F3, or copied from another app
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == []
+    assert [e.kind for e in game.events] == ["warning"]

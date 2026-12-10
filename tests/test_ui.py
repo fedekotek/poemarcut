@@ -202,8 +202,7 @@ def test_clear_history_needs_two_clicks(window: MainWindow) -> None:
 
 def test_refresh_button_result_shows_in_a_snackbar(window: MainWindow) -> None:
     c = window.c
-    c._manual_refresh = True
-    c._on_prices_loaded(c.prices)
+    c._on_prices_loaded(c.prices, manual=True)
 
     assert not window.snackbar.isHidden()
     assert window.snackbar.message.startswith("Prices updated")
@@ -270,8 +269,62 @@ def test_confirm_key_is_off_while_f3_confirms(window: MainWindow) -> None:
     assert field.isEnabled()
     assert "Presses Enter" in hint.text()
 
-    hint.linkActivated.emit("pricing")
-    assert window.stack.currentWidget() is window.pricing
+
+def test_reprice_options_live_under_the_reprice_key(window: MainWindow) -> None:
+    page = window.hotkeys
+    assert not hasattr(window.pricing, "enter_toggle")
+
+    page.enter_toggle.setChecked(False)
+    assert window.sm.settings.logic.enter_after_calcprice is False
+    assert page.fields["enter_key"].isEnabled()
+
+    page.enter_toggle.setChecked(True)
+    assert window.sm.settings.logic.enter_after_calcprice is True
+    assert not page.fields["enter_key"].isEnabled()
+
+    page.delay.setValue(0.5)
+    assert window.sm.settings.logic.price_delay == 0.5
+
+
+def test_discount_cannot_exceed_switch_point_or_largest_cut(window: MainWindow) -> None:
+    page = window.pricing
+    page.max_cut.setValue(30)
+    page.switch_above.setValue(25)
+    page.discount.setValue(40)  # clamped
+
+    assert page.discount.value() == 25
+    assert window.sm.settings.logic.discount_percent == 25
+    page.max_cut.setValue(10)  # can't go below the discount
+    assert page.max_cut.value() == 25
+
+
+def test_endings_hint_uses_the_current_discount(window: MainWindow) -> None:
+    page = window.pricing
+    page.discount.setValue(10)
+    page.endings.set_value("charm")
+    page.endings.changed.emit("charm")
+    assert "100 \u2192 89" in page.endings_row.hint.text()
+
+    page.endings.set_value("exact")
+    page.endings.changed.emit("exact")
+    assert "100 \u2192 90" in page.endings_row.hint.text()
+
+
+def test_try_a_price_explains_the_cheapest_currency(window: MainWindow) -> None:
+    page = window.overview
+    window.sm.update("currency", currencies=["divine", "chaos", "exalted"])
+    page.try_currency.set_currencies(window.c.ladder(), "exalted")
+    page.try_price.setValue(1)
+    page._update_try()
+
+    assert "cheapest currency" in page.try_result.text()
+
+
+def test_texts_follow_the_bound_keys(window: MainWindow) -> None:
+    window.sm.update("keys", calcprice_key="f7")
+
+    assert "F7" in window.overview.try_hint.text()
+    assert "F7" in window.pricing.discount_row.hint.text()
 
 
 def test_minimum_discount_is_a_switch(window: MainWindow) -> None:
@@ -285,7 +338,7 @@ def test_minimum_discount_is_a_switch(window: MainWindow) -> None:
 
     page.min_amount.setValue(3)
     assert window.sm.settings.logic.minimum_discount == 3
-    assert "at least 3" in page.min_row.hint.text()
+    assert "at least the value of 3" in page.min_row.hint.text()
 
     page.min_toggle.setChecked(False)
     assert window.sm.settings.logic.minimum_discount is None

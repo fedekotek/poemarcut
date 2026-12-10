@@ -15,7 +15,9 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 4. Press `F2` (or right-click) to open the item's price dialog.
 5. Press `F3` to set the new price, switch currency if needed, and confirm.
 
-A small pop-up near the cursor shows what F3 did (turn it off in **Window**). `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on.
+A small pop-up near the cursor shows what F1 copied and what F3 did (turn these off in **Window**; problems always show). `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
+
+If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkeys** and press `F4` (Enter) after F3.
 
 Without `F1` the item's currency is unknown, so F3 still lowers the number but never switches currency.
 
@@ -26,10 +28,10 @@ F3 aims for the discount (default 10%) and only uses whole numbers, so the real 
 2. Otherwise it tries each cheaper currency in your list, most valuable first (by live price, whatever order you added them in), and takes the first one that can. E.g. `1 divine` → `4 chaos` (−22%), `2 divine` → `9 chaos` (−12%) instead of `1 divine` (−50%).
 3. If no currency can, it uses the price closest to the discount, as long as it doesn't cut more than **Largest cut** (default 50%). E.g. `2 exalted` → `1 exalted`.
 
-An optional **Minimum discount** (an amount in a chosen currency) is always taken off, even past the largest cut.
+An optional **Minimum discount** (an amount in a chosen currency) is always taken off, even past the largest cut. The discount can't be set above **Switch currency above** or **Largest cut**.
 
 ### Price endings
-**Exact** (default) uses the price above. **Charm** then drops it just below a round number (`90` → `89`, `1000` → `999`) and **Round** drops it to a round number (`484` → `480`), but only when that takes off at most 3% more of the old price (or 1 unit). They never raise the price and do nothing below 10.
+**Exact** (default) uses the price above. **Ends in 9** then drops it just below a round number (`90` → `89`, `1000` → `999`) and **Round** drops it to a round number (`484` → `480`), but only when that takes off at most 3% more of the old price (or 1 unit). They never raise the price and do nothing below 10.
 
 Why this is the rule: in large field studies buyers react to the *leftmost digit* of a price (Lyft rides, used cars, supermarket scanner data), so `99` vs `100` matters but `86` vs `89` doesn't. The broader "prices ending in 9 sell more" claim is weak in meta-analyses, and nobody has studied it in game markets, so Exact stays the default. Sources:
 - List, Muir, Pope & Sun (2023), "Left-Digit Bias at Lyft", *Review of Economic Studies* 90(6).
@@ -39,7 +41,7 @@ Why this is the rule: in large field studies buyers react to the *leftmost digit
 - Troll et al. (2024), meta-analysis of just-below pricing (69 studies), *Journal of Consumer Psychology* 34(2).
 
 ### Currencies
-Add any merchant currency (Annulment, Vaal, …) in **Currencies**. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
+Pick your league at the top of **Currencies** (the current challenge league is picked for you on first start). Add any merchant currency (Annulment, Vaal, …) there too. F3 only switches between currencies on your list; items priced in other currencies are lowered in their own currency. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
 
 ### History and stats
 Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV.

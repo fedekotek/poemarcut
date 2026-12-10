@@ -46,6 +46,8 @@ def test_authorized_focus_allows_calcprice_to_proceed(monkeypatch: pytest.Monkey
     paste_mock = MagicMock(return_value="100")
     monkeypatch.setattr(keyboard.pyautogui, "hotkey", hotkey_mock)
     monkeypatch.setattr(keyboard.pyperclip, "paste", paste_mock)
+    monkeypatch.setattr(keyboard.pyperclip, "copy", MagicMock())  # F3 clears the clipboard before copying
+    monkeypatch.setattr(keyboard.time, "sleep", lambda _s: None)
 
     keyboard.on_release(key=Key.f3)
 
