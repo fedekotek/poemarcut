@@ -4,7 +4,7 @@ import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -63,8 +63,26 @@ def grain_tile() -> QPixmap:
     return QPixmap.fromImage(img)
 
 
-def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
-    """Draw the app mark: three descending steps (the price ladder) on a light tile (a dark one in light mode).
+_ICON: QIcon | None = None
+
+
+def _bundled_icon() -> QIcon | None:
+    """Return the bundled icon.ico (cached), or None when it's missing.
+
+    Returns:
+        QIcon | None: The icon.
+
+    """
+    global _ICON  # noqa: PLW0603 - loaded once, on first use
+    if _ICON is None:
+        ico = theme.assets_dir() / "icon.ico"
+        if ico.exists():
+            _ICON = QIcon(str(ico))
+    return _ICON
+
+
+def _draw_ladder(p: QPainter, x: float, y: float, s: float) -> None:
+    """Draw the mark by hand (used only if icon.ico is missing): three falling bars on a tile.
 
     Args:
         p (QPainter): Painter.
@@ -89,6 +107,34 @@ def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
         p.drawRoundedRect(QRectF(bx, y + s * 0.76 - bh, bw, bh), 1, 1)
 
 
+def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
+    """Draw the app mark (the same picture as the app icon: three falling price bars, the last one gold).
+
+    Args:
+        p (QPainter): Painter.
+        x (float): Left.
+        y (float): Top.
+        s (float): Size.
+
+    Returns:
+        None
+
+    """
+    icon = _bundled_icon()
+    if icon is None:
+        _draw_ladder(p, x, y, s)
+        return
+    device = p.device()
+    dpr = device.devicePixelRatioF() if device is not None else 1.0
+    scale = abs(p.transform().m11()) or 1.0  # the Guide paints its scene scaled up
+    side = max(1, round(s * scale))
+    pm = icon.pixmap(QSize(side, side), dpr)
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    p.drawPixmap(QRectF(x, y, s, s), pm, QRectF(pm.rect()))
+    p.restore()
+
+
 def app_icon() -> QIcon:
     """Return the app icon (the bundled .ico, or the drawn mark).
 
@@ -96,14 +142,14 @@ def app_icon() -> QIcon:
         QIcon: Icon.
 
     """
-    ico = theme.assets_dir() / "icon.ico"
-    if ico.exists():
-        return QIcon(str(ico))
+    icon = _bundled_icon()
+    if icon is not None:
+        return icon
     pm = QPixmap(64, 64)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    draw_mark(p, 4, 4, 56)
+    _draw_ladder(p, 4, 4, 56)
     p.end()
     return QIcon(pm)
 
