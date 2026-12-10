@@ -207,7 +207,7 @@ class StatsRow(QWidget):
         """
         super().__init__()
         self._tiles = tiles
-        self.f_label = font(12)
+        self.f_label = font(12, QFont.Weight.Medium)
         self.f_value = font(23, QFont.Weight.DemiBold, display=True, tnum=True, track=-0.02)
         self.f_unit = font(13)
         self.f_sub = font(11.5)
@@ -266,7 +266,7 @@ class StatsRow(QWidget):
                 p.setPen(QPen(theme.HAIR, 1))
                 p.drawLine(QPointF(round(x) + 0.5, self.PAD), QPointF(round(x) + 0.5, self.height() - self.PAD))
             left = x + 16
-            theme.text(p, _ink_x(left, tile.label, self.f_label), self.label_y, tile.label, self.f_label, INK3)
+            theme.text(p, _ink_x(left, tile.label, self.f_label), self.label_y, tile.label, self.f_label, INK2)
             vx = _ink_x(left, tile.value, self.f_value)
             right = vx + theme.text(p, vx, self.value_y, tile.value, self.f_value, INK)
             if tile.unit:
