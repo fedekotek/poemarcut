@@ -14,6 +14,27 @@ from PyQt6.QtWidgets import QApplication
 
 
 @pytest.fixture(autouse=True)
+def _game_running(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pretend Path of Exile 2 is running, so the sidebar doesn't say "Waiting for PoE2" on a Windows test machine.
+
+    tests/test_focus.py tests the real check, so it's left alone there.
+
+    Args:
+        request (pytest.FixtureRequest): The running test.
+        monkeypatch (pytest.MonkeyPatch): Patcher.
+
+    Returns:
+        None
+
+    """
+    if request.module.__name__.endswith("test_focus"):
+        return
+    from poemarcut import focus  # noqa: PLC0415
+
+    monkeypatch.setattr(focus, "is_poe_running", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _reset_reprice_guard() -> None:
     """Forget the last reprice before each test, so the double-press guard can't ignore a test's first F3.
 
