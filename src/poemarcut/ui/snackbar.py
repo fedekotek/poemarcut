@@ -10,7 +10,7 @@ from PyQt6.QtCore import (
     QTimer,
     QVariantAnimation,
 )
-from PyQt6.QtGui import QColor, QFontMetricsF, QPainter, QPaintEvent, QPen
+from PyQt6.QtGui import QFontMetricsF, QPainter, QPaintEvent, QPen
 from PyQt6.QtWidgets import QWidget
 
 from poemarcut.ui import theme
@@ -154,7 +154,7 @@ class Snackbar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setOpacity(self._opacity)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        theme.rrect(p, r, r.height() / 2, QColor("#1b1b1e"), QColor(255, 255, 255, 30))
+        theme.rrect(p, r, r.height() / 2, theme.SNACK, theme.SNACK_BORDER)
         cy = r.center().y()
         accent = AMBER if self.tone == "warn" else LIVE
         p.setPen(QPen(accent, 1.4, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))

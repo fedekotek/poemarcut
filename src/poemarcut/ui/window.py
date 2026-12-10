@@ -44,6 +44,7 @@ from poemarcut import settings, sound
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
+from poemarcut.ui.appearance_page import AppearancePage
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.guide_page import GuidePage
 from poemarcut.ui.history_page import HistoryPage
@@ -77,10 +78,11 @@ PAGES = (
     ("currencies", "Currencies"),
     ("hotkeys", "Hotkeys"),
     ("window", "Window"),
+    ("appearance", "Appearance"),
     ("about", "About"),
 )
 SETTINGS_FROM = 3  # first page under the "Settings" label
-ABOUT_INDEX = 7  # set apart at the end of the list
+ABOUT_INDEX = 8  # set apart at the end of the list
 
 
 def _grain() -> QPixmap:
@@ -100,7 +102,7 @@ def _grain() -> QPixmap:
 
 
 def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
-    """Draw the app mark: three descending steps (the price ladder) on a light tile.
+    """Draw the app mark: three descending steps (the price ladder) on a light tile (a dark one in light mode).
 
     Args:
         p (QPainter): Painter.
@@ -113,11 +115,11 @@ def draw_mark(p: QPainter, x: float, y: float, s: float = 18) -> None:
 
     """
     g = QLinearGradient(0, y, 0, y + s)
-    g.setColorAt(0, QColor("#f4f6f8"))
-    g.setColorAt(1, QColor("#c9ccd1"))
+    g.setColorAt(0, theme.MARK_TOP)
+    g.setColorAt(1, theme.MARK_BOTTOM)
     theme.rrect(p, QRectF(x, y, s, s), s * 0.28, QBrush(g))
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(WIN)
+    p.setBrush(theme.MARK_INK)
     for i in range(3):
         bw = s * 0.16
         bh = s * (0.52 - i * 0.14)
@@ -190,6 +192,13 @@ def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None
         p.drawPolyline([QPointF(x + 7, y + 4), QPointF(x + 1, y + 2.5), QPointF(x + 1, y + 11.5), QPointF(x + 7, y + 13)])
         p.drawPolyline([QPointF(x + 7, y + 4), QPointF(x + 13, y + 2.5), QPointF(x + 13, y + 11.5), QPointF(x + 7, y + 13)])
         p.drawLine(QPointF(x + 7, y + 4), QPointF(x + 7, y + 13))
+    elif kind == "appearance":  # a half-filled circle: dark and light
+        p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
+        half = QPainterPath()
+        half.moveTo(x + 7, y + 0.5)
+        half.arcTo(QRectF(x + 0.5, y + 0.5, 13, 13), 90, 180)
+        half.closeSubpath()
+        p.fillPath(half, c)
     elif kind == "about":
         p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
         p.drawLine(QPointF(x + 7, y + 6.2), QPointF(x + 7, y + 10))
@@ -301,9 +310,9 @@ class TitleBar(QWidget):
         theme.text(p, 43, 26.5, "PoEMarcut", font(13, QFont.Weight.DemiBold, track=-0.01), INK)
         for name, cx in (("min", w - 57), ("close", w - 22)):
             if self._hover == name:
-                bg = QColor(232, 72, 72, 200) if name == "close" else QColor(255, 255, 255, 16)
+                bg = theme.CLOSE_HOVER if name == "close" else theme.tint(16)
                 theme.rrect(p, QRectF(cx - 15, 9, 30, 26), 7, bg)
-            color = INK if self._hover == name else INK3
+            color = (theme.ON_DANGER if name == "close" else INK) if self._hover == name else INK3
             p.setPen(QPen(color, 1.2, cap=Qt.PenCapStyle.RoundCap))
             if name == "min":
                 p.drawLine(QPointF(cx - 4.5, 22.5), QPointF(cx + 4.5, 22.5))
@@ -514,10 +523,10 @@ class Sidebar(QWidget):
         for i, ((kind, label), r) in enumerate(zip(PAGES, rects, strict=True)):
             active = i == self.current
             if active:
-                theme.rrect(p, r, 8, QColor(255, 255, 255, 14), HAIR)
+                theme.rrect(p, r, 8, theme.tint(14), HAIR)
             elif i == self._hover:
-                theme.rrect(p, r, 8, QColor(255, 255, 255, 7))
-            draw_nav_icon(p, kind, r.left() + 11, r.top() + 9, INK if active else INK3)
+                theme.rrect(p, r, 8, theme.tint(7))
+            draw_nav_icon(p, kind, r.left() + 11, r.top() + 9, theme.ACCENT_TEXT if active else INK3)
             weight = QFont.Weight.Medium if active else QFont.Weight.Normal
             lw = theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
             if kind == "about" and self.update_ready:
@@ -526,15 +535,15 @@ class Sidebar(QWidget):
                 p.drawEllipse(QPointF(r.left() + 34 + lw + 8, r.top() + 16), 3, 3)
 
         card = self._card_rect()
-        theme.rrect(p, card, 10, QColor(255, 255, 255, 8), HAIR)
+        theme.rrect(p, card, 10, theme.tint(8), HAIR)
         on = self.c.hotkeys_enabled
         dev = self.dev_mode_on()
         accent = AMBER if dev else LIVE  # amber while one key breaks GGG's one-action rule
         dot = QPointF(card.left() + 16, card.top() + 18)
         if on:
             halo = QRadialGradient(dot, 7)
-            halo.setColorAt(0, QColor(accent.red(), accent.green(), accent.blue(), 110))
-            halo.setColorAt(1, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            halo.setColorAt(0, theme.with_alpha(accent, 110))
+            halo.setColorAt(1, theme.with_alpha(accent, 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(halo))
             p.drawEllipse(dot, 7, 7)
@@ -607,6 +616,7 @@ class MainWindow(QWidget):
         self.currencies = CurrenciesPage(controller)
         self.hotkeys = HotkeysPage(controller)
         self.window_page = WindowPage(controller)
+        self.appearance = AppearancePage(controller)
         self.pages = [
             self.overview,
             self.guide,
@@ -615,6 +625,7 @@ class MainWindow(QWidget):
             self.currencies,
             self.hotkeys,
             self.window_page,
+            self.appearance,
             self.about,
         ]
         for page in self.pages:
@@ -701,8 +712,7 @@ class MainWindow(QWidget):
             QMenu: The menu.
 
         """
-        menu = QMenu(self)
-        menu.setStyleSheet("QMenu::separator { height: 1px; background: rgba(255,255,255,0.10); margin: 4px 8px; }")
+        menu = QMenu(self)  # styled by the app style sheet (theme.style_sheet), separators included
         self.tray_open = menu.addAction("Open PoEMarcut")
         self.tray_open.triggered.connect(self.restore)
         menu.addSeparator()
@@ -1060,28 +1070,28 @@ class MainWindow(QWidget):
         r = QRectF(self.rect()).adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW)
         for i in range(SHADOW, 0, -1):
             alpha = int(4 + (SHADOW - i) * 0.9)
-            theme.rrect(p, r.adjusted(-i, -i + 4, i, i + 4).intersected(QRectF(self.rect())), CORNER + i, QColor(0, 0, 0, alpha))
+            theme.rrect(p, r.adjusted(-i, -i + 4, i, i + 4).intersected(QRectF(self.rect())), CORNER + i, theme.shadow(alpha, light=0.6))
         path = QPainterPath()
         path.addRoundedRect(r, CORNER, CORNER)
         p.save()
         p.setClipPath(path)
         p.fillRect(r, WIN)
         glow = QRadialGradient(QPointF(r.center().x(), r.top() - 40), r.width() * 0.75)
-        glow.setColorAt(0, QColor(255, 255, 255, 16))
-        glow.setColorAt(1, QColor(255, 255, 255, 0))
+        glow.setColorAt(0, theme.sheen(16))
+        glow.setColorAt(1, theme.sheen(0))
         p.fillRect(r, QBrush(glow))
         side = QRectF(r.left(), r.top() + TITLE_H, SIDEBAR_W, r.height() - TITLE_H)
-        p.fillRect(side, QColor(0, 0, 0, 70))
-        p.setOpacity(0.03)
+        p.fillRect(side, theme.SHADE)
+        p.setOpacity(theme.grain_opacity())
         p.drawTiledPixmap(r.toRect(), self._grain)
         p.setOpacity(1)
         p.restore()
         p.setPen(QPen(HAIR, 1))
         p.drawLine(QPointF(side.right() + 0.5, side.top()), QPointF(side.right() + 0.5, side.bottom()))
         edge = QLinearGradient(0, r.top(), 0, r.bottom())
-        edge.setColorAt(0, QColor(255, 255, 255, 40))
-        edge.setColorAt(0.25, QColor(255, 255, 255, 14))
-        edge.setColorAt(1, QColor(255, 255, 255, 10))
+        edge.setColorAt(0, theme.RIM_TOP)
+        edge.setColorAt(0.25, theme.RIM_MID)
+        edge.setColorAt(1, theme.RIM_BOTTOM)
         p.setPen(QPen(QBrush(edge), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), CORNER, CORNER)

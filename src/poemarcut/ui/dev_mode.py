@@ -37,12 +37,6 @@ BROKEN_RULES = (
     "Reading from the screen or clipboard may only be performed once per manual key press.",
 )
 
-DANGER_BUTTON_STYLE = (
-    "QPushButton { background: #3b1c1c; color: #fecaca; border: 1px solid rgba(248, 113, 113, 0.45); }"
-    "QPushButton:hover { background: #4a2121; }"
-    "QPushButton:pressed { background: #2e1616; }"
-)
-
 
 def draw_warning_icon(p: QPainter, cx: float, cy: float, color: QColor, size: float = 16) -> None:
     """Draw an outlined warning triangle with an exclamation mark.
@@ -137,7 +131,7 @@ class _Quote(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme.rrect(p, QRectF(0, 2, 2, self.height() - 4), 1, QColor(232, 176, 74, 150))
+        theme.rrect(p, QRectF(0, 2, 2, self.height() - 4), 1, theme.with_alpha(AMBER, 150))
         p.end()
 
 
@@ -156,7 +150,7 @@ class _Card(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme.rrect(p, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, QColor("#151517"), HAIR2)
+        theme.rrect(p, QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, theme.CARD, HAIR2)
         p.end()
 
 
@@ -228,12 +222,22 @@ class ConfirmOverlay(QWidget):
         buttons.addStretch(1)
         self.cancel_button = button("Cancel", on_click=self._reject)
         self.confirm_button = button(confirm_label, on_click=self._accept)
-        self.confirm_button.setStyleSheet(DANGER_BUTTON_STYLE)
+        self.confirm_button.setStyleSheet(theme.danger_button_style())
+        theme.changes.changed.connect(self._restyle)
         for b in (self.cancel_button, self.confirm_button):
             b.setAutoDefault(True)
             buttons.addWidget(b)
         lay.addLayout(buttons)
         host.installEventFilter(self)
+
+    def _restyle(self) -> None:
+        """Recolour the confirm button after a theme switch.
+
+        Returns:
+            None
+
+        """
+        self.confirm_button.setStyleSheet(theme.danger_button_style())
 
     def open(self) -> None:
         """Show the dialog over the window, with Cancel focused.
@@ -352,7 +356,7 @@ class ConfirmOverlay(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme.rrect(p, QRectF(self.rect()), self.CORNER, QColor(0, 0, 0, 160))
+        theme.rrect(p, QRectF(self.rect()), self.CORNER, theme.SCRIM)
         p.end()
 
 

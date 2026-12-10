@@ -67,8 +67,8 @@ SCENE_H = 300.0
 LOOP_MS = 3600  # one run of a step's animation; it holds on the last frame before repeating
 ITEM_NAME = "Hate Corona"
 ITEM_BASE = "Ancestral Tiara"
-GOLD = QColor("#d8b45a")  # rare item name and the hovered item's frame
-SELECTION = QColor(96, 140, 255, 130)  # selected text in the price box
+GOLD = theme.RARE  # rare item name and the hovered item's frame
+SELECTION = theme.TEXT_SELECT  # selected text in the price box
 SHORT_LABELS = ("Hover", "Copy", "Open", "Reprice")
 
 
@@ -185,7 +185,7 @@ def faded(color: QColor, alpha: float) -> QColor:
 # ----- drawing helpers ----------------------------------------------------------------------------
 
 
-def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: float = 1.0) -> None:
+def draw_cursor(p: QPainter, x: float, y: float, color: QColor = theme.CURSOR, size: float = 1.0) -> None:
     """Draw a mouse pointer with its tip at (x, y).
 
     Args:
@@ -202,10 +202,10 @@ def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: floa
     pts = [(0, 0), (0, 15), (3.8, 11.4), (6.4, 17), (8.8, 15.9), (6.3, 10.6), (11, 10.6)]
     shadow = QPolygonF([QPointF(x + a * size + 1, y + b * size + 1.5) for a, b in pts])
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, 90))
+    p.setBrush(theme.shadow(90))
     p.drawPolygon(shadow)
     poly = QPolygonF([QPointF(x + a * size, y + b * size) for a, b in pts])
-    p.setPen(QPen(QColor(0, 0, 0, 230), 1.1, join=Qt.PenJoinStyle.RoundJoin))
+    p.setPen(QPen(theme.CURSOR_EDGE, 1.1, join=Qt.PenJoinStyle.RoundJoin))
     p.setBrush(color)
     p.drawPolygon(poly)
 
@@ -240,8 +240,8 @@ def draw_backdrop(p: QPainter, cx: float, cy: float, width: float, alpha: float 
     r = QRectF(cx - width / 2 - 14, cy - 24 - 13, width + 28, 48 + 9 + 26)
     p.save()
     p.setOpacity(alpha)
-    theme.rrect(p, r.translated(0, 4), 16, QColor(0, 0, 0, 110))
-    theme.rrect(p, r, 16, QColor(10, 10, 12, 236), QColor(255, 255, 255, 22))
+    theme.rrect(p, r.translated(0, 4), 16, theme.shadow(110))
+    theme.rrect(p, r, 16, theme.BACKDROP, theme.tint(22))
     p.restore()
 
 
@@ -272,17 +272,17 @@ def draw_key3d(p: QPainter, cx: float, cy: float, label: str, depth: float, *, a
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QBrush(glow))
     p.drawEllipse(QPointF(cx, cy + 4), w * 0.95, w * 0.7)
-    theme.rrect(p, base.translated(0, 9), 11, QColor(0, 0, 0, 120))  # shadow on the "desk"
-    theme.rrect(p, base.translated(0, 5), 11, QColor("#0a0a0b"), QColor(255, 255, 255, 14))  # key wall
+    theme.rrect(p, base.translated(0, 9), 11, theme.shadow(120))  # shadow on the "desk"
+    theme.rrect(p, base.translated(0, 5), 11, theme.KEY3D_WALL, theme.tint(14))  # key wall
     top = base.translated(0, 4.0 * depth)
     g = QLinearGradient(0, top.top(), 0, top.bottom())
-    g.setColorAt(0, QColor("#2c2c31"))
-    g.setColorAt(1, QColor("#1b1b1f"))
-    edge = QColor(LIVE) if depth > 0.05 else QColor(255, 255, 255, 34)  # noqa: PLR2004
+    g.setColorAt(0, theme.KEY3D_TOP)
+    g.setColorAt(1, theme.KEY3D_BOTTOM)
+    edge = QColor(LIVE) if depth > 0.05 else theme.tint(34)  # noqa: PLR2004
     if depth > 0.05:  # noqa: PLR2004
         edge.setAlphaF(0.25 + 0.55 * depth)
     theme.rrect(p, top, 11, QBrush(g), edge)
-    hline(p, top.left() + 10, top.right() - 10, top.top() + 1.5, QColor(255, 255, 255, 30))
+    hline(p, top.left() + 10, top.right() - 10, top.top() + 1.5, theme.sheen(30))
     theme.text(p, cx, top.center().y() + 6, label, f, INK, "c")
     p.restore()
 
@@ -306,11 +306,11 @@ def draw_mouse(p: QPainter, cx: float, cy: float, lit: float) -> None:
     right = QPainterPath()
     right.addRect(QRectF(cx, cy - 19, 13, 15))
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#1a1a1d"))
+    p.setBrush(theme.MOUSE)
     p.drawPath(path)
     p.setBrush(faded(LIVE, 0.15 + 0.55 * lit))
     p.drawPath(path.intersected(right))
-    p.setPen(QPen(QColor(255, 255, 255, 60), 1.1))
+    p.setPen(QPen(theme.tint(60), 1.1))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(path)
     p.drawLine(QPointF(cx - 13, cy - 4), QPointF(cx + 13, cy - 4))
@@ -318,7 +318,7 @@ def draw_mouse(p: QPainter, cx: float, cy: float, lit: float) -> None:
 
 
 def draw_mark(p: QPainter, x: float, y: float, s: float) -> None:
-    """Draw PoEMarcut's mark (three descending steps on a light tile).
+    """Draw PoEMarcut's mark (three descending steps on a light tile, a dark one in light mode).
 
     Args:
         p (QPainter): Painter.
@@ -331,11 +331,11 @@ def draw_mark(p: QPainter, x: float, y: float, s: float) -> None:
 
     """
     g = QLinearGradient(0, y, 0, y + s)
-    g.setColorAt(0, QColor("#f4f6f8"))
-    g.setColorAt(1, QColor("#c9ccd1"))
+    g.setColorAt(0, theme.MARK_TOP)
+    g.setColorAt(1, theme.MARK_BOTTOM)
     theme.rrect(p, QRectF(x, y, s, s), s * 0.28, QBrush(g))
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#0b0b0c"))
+    p.setBrush(theme.MARK_INK)
     for i in range(3):
         bw = s * 0.16
         bh = s * (0.52 - i * 0.14)
@@ -362,7 +362,7 @@ SHOP_ITEMS = (
     (0, 6, 1, 1, "exalted"),
 )
 HOVERED = (3, 2, 2, 2)  # the item the guide points at
-TINTS = {"rare": QColor("#d8b45a"), "magic": QColor("#7d93ff"), "normal": QColor("#a7a7ad")}
+TINTS = {"rare": theme.RARE, "magic": theme.MAGIC, "normal": theme.NORMAL}
 SHOP_RECT = QRectF(20, 26, 248, 252)
 TIP_RECT = QRectF(312, 34, 252, 168)  # the item's tooltip, right of the merchant tab
 
@@ -406,22 +406,22 @@ def draw_shop(p: QPainter, icons: IconStore | None, lit: float, *, dim: float = 
     p.save()
     p.setOpacity(1.0 - 0.5 * dim)
     r = SHOP_RECT
-    theme.rrect(p, r.translated(0, 4), 14, QColor(0, 0, 0, 90))
+    theme.rrect(p, r.translated(0, 4), 14, theme.shadow(90))
     g = QLinearGradient(0, r.top(), 0, r.bottom())
-    g.setColorAt(0, QColor("#151518"))
-    g.setColorAt(1, QColor("#0e0e10"))
+    g.setColorAt(0, theme.SCENE_TOP)
+    g.setColorAt(1, theme.SCENE_BOTTOM)
     theme.rrect(p, r, 14, QBrush(g), HAIR2)
-    hline(p, r.left() + 12, r.right() - 12, r.top() + 0.5, QColor(255, 255, 255, 16))
+    hline(p, r.left() + 12, r.right() - 12, r.top() + 0.5, theme.sheen(16))
     theme.text(p, r.left() + 16, r.top() + 23, "Merchant", font(12, QFont.Weight.Medium), INK)
     tab = QRectF(r.right() - 72, r.top() + 10, 58, 20)
-    theme.rrect(p, tab, 6, QColor(255, 255, 255, 12), HAIR)
+    theme.rrect(p, tab, 6, theme.tint(12), HAIR)
     theme.text(p, tab.center().x(), tab.top() + 14, "Shop 1", font(10.5, QFont.Weight.Medium), INK2, "c")
     hline(p, r.left(), r.right(), r.top() + 38, HAIR)
     o = shop_grid_origin()
     p.setPen(Qt.PenStyle.NoPen)
     for col in range(SHOP_COLS):
         for row in range(SHOP_ROWS):
-            p.setBrush(QColor(255, 255, 255, 7))
+            p.setBrush(theme.tint(7))
             p.drawRoundedRect(QRectF(o.x() + col * CELL + 1, o.y() + row * CELL + 1, CELL - 2, CELL - 2), 3, 3)
     for col, row, w, h, kind in SHOP_ITEMS:
         cell = QRectF(o.x() + col * CELL, o.y() + row * CELL, w * CELL, h * CELL).adjusted(2, 2, -2, -2)
@@ -479,9 +479,9 @@ def draw_tiara(p: QPainter, c: QPointF, color: QColor) -> None:
     p.drawPath(path)
     p.drawLine(QPointF(x - 15, y + 4), QPointF(x + 15, y + 4))
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#ff6b6b"))
+    p.setBrush(theme.GEM)
     p.drawEllipse(QPointF(x, y - 13), 2.2, 2.2)
-    p.setBrush(QColor("#7d93ff"))
+    p.setBrush(theme.MAGIC)
     for dx in (-4.5, 4.5):
         p.drawEllipse(QPointF(x + dx, y - 12.5), 1.6, 1.6)
 
@@ -517,8 +517,8 @@ def draw_tooltip(p: QPainter, icons: IconStore | None, r: QRectF, ex: Example, n
 
     """
     x, y, w = r.x(), r.y(), r.width()
-    theme.rrect(p, QRectF(x, y + 5, w, 168), 12, QColor(0, 0, 0, 120))
-    theme.rrect(p, QRectF(x, y, w, 168), 12, QColor("#131316"), HAIR2)
+    theme.rrect(p, QRectF(x, y + 5, w, 168), 12, theme.shadow(120))
+    theme.rrect(p, QRectF(x, y, w, 168), 12, theme.SCENE_CARD, HAIR2)
     head = QRectF(x + 1, y + 1, w - 2, 48)
     hg = QLinearGradient(0, head.top(), 0, head.bottom())
     hg.setColorAt(0, faded(GOLD, 0.16))
@@ -534,7 +534,7 @@ def draw_tooltip(p: QPainter, icons: IconStore | None, r: QRectF, ex: Example, n
     theme.text(p, x + w / 2, y + 39, ITEM_BASE, font(11.5), INK2, "c")
     hline(p, x + 14, x + w - 14, y + 50, HAIR2)
     for i, line in enumerate(("+62 to maximum Life", "+28% to Fire Resistance", "+14% to Cold Resistance")):
-        theme.text(p, x + w / 2, y + 70 + i * 17, line, font(11.5), QColor("#8fa0ff"), "c")
+        theme.text(p, x + w / 2, y + 70 + i * 17, line, font(11.5), theme.MAGIC_TEXT, "c")
     hline(p, x + 14, x + w - 14, y + 118, HAIR2)
     note = QRectF(x + 10, y + 127, w - 20, 32)
     theme.rrect(p, note, 8, faded(GOLD, 0.08 + 0.14 * note_lit), faded(GOLD, 0.12 + 0.6 * note_lit))
@@ -579,8 +579,8 @@ def draw_popup(p: QPainter, icons: IconStore | None, cx: float, cy: float, parts
     r = QRectF(cx - w / 2, cy - 19, w, 38)
     p.save()
     p.setOpacity(alpha)
-    theme.rrect(p, r.translated(0, 4), 12, QColor(0, 0, 0, 120))
-    theme.rrect(p, r, 12, QColor(19, 19, 22, 250), QColor(255, 255, 255, 30))
+    theme.rrect(p, r.translated(0, 4), 12, theme.shadow(120))
+    theme.rrect(p, r, 12, theme.SCENE_POPUP, theme.tint(30))
     draw_mark(p, r.left() + 14, cy - 10, 20)
     x = r.left() + 14 + 20 + 10
     for (text, icon, strong), width in zip(parts, widths, strict=True):
@@ -590,7 +590,7 @@ def draw_popup(p: QPainter, icons: IconStore | None, cx: float, cy: float, parts
             x += 21
             tw -= 21
         if text == "→":
-            p.setPen(QPen(QColor(255, 255, 255, 90), 1.3, cap=Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(theme.tint(90), 1.3, cap=Qt.PenCapStyle.RoundCap))
             p.drawLine(QPointF(x + 2, cy), QPointF(x + 15, cy))
             p.drawLine(QPointF(x + 11, cy - 3.5), QPointF(x + 15, cy))
             p.drawLine(QPointF(x + 11, cy + 3.5), QPointF(x + 15, cy))
@@ -631,9 +631,9 @@ def draw_dialog(  # noqa: PLR0913
 
     """
     x, y, w = r.x(), r.y(), r.width()
-    theme.rrect(p, r.translated(0, 6), 14, QColor(0, 0, 0, 130))
-    theme.rrect(p, r, 14, QColor("#141417"), HAIR2)
-    hline(p, x + 12, x + w - 12, y + 0.5, QColor(255, 255, 255, 18))
+    theme.rrect(p, r.translated(0, 6), 14, theme.shadow(130))
+    theme.rrect(p, r, 14, theme.SCENE_DIALOG, HAIR2)
+    hline(p, x + 12, x + w - 12, y + 0.5, theme.sheen(18))
     theme.text(p, x + 18, y + 27, "Set price", font(13, QFont.Weight.DemiBold), INK)
     hline(p, x + 1, x + w - 1, y + 42, HAIR)
     edge = QColor(HAIR2)
@@ -660,10 +660,11 @@ def draw_dialog(  # noqa: PLR0913
     draw_chevron(p, combo.right() - 14, combo.center().y(), INK3, 3.5)
     btn = QRectF(x + w - 18 - 92, y + 124, 92, 32)
     if confirm > 0:
-        theme.rrect(p, btn, 8, faded(INK, 0.15 + 0.85 * confirm), faded(INK, confirm))
-        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK if confirm < 0.5 else QColor("#111"), "c")  # noqa: PLR2004
+        accent = theme.ACCENT
+        theme.rrect(p, btn, 8, faded(accent, 0.15 + 0.85 * confirm), faded(accent, confirm))
+        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK if confirm < 0.5 else theme.ON_ACCENT, "c")  # noqa: PLR2004
     else:
-        theme.rrect(p, btn, 8, QColor(255, 255, 255, 10), HAIR2)
+        theme.rrect(p, btn, 8, theme.tint(10), HAIR2)
         theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK2, "c")
 
 
@@ -789,18 +790,18 @@ class GuideStage(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         stage = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         bg = QLinearGradient(0, 0, 0, stage.height())
-        bg.setColorAt(0, QColor("#111113"))
-        bg.setColorAt(1, QColor("#0b0b0c"))
+        bg.setColorAt(0, theme.STAGE_TOP)
+        bg.setColorAt(1, theme.STAGE_BOTTOM)
         theme.rrect(p, stage, 14, QBrush(bg), HAIR)
         spot = QRadialGradient(QPointF(stage.width() * 0.5, stage.height() * 0.42), stage.width() * 0.55)
-        spot.setColorAt(0, QColor(255, 255, 255, 12))
-        spot.setColorAt(1, QColor(255, 255, 255, 0))
+        spot.setColorAt(0, theme.sheen(12))
+        spot.setColorAt(1, theme.sheen(0))
         clip = QPainterPath()
         clip.addRoundedRect(stage, 14, 14)
         p.setClipPath(clip)
         p.fillRect(stage, QBrush(spot))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 8))
+        p.setBrush(theme.tint(8))
         step = 18
         for gx in range(step, int(stage.width()), step):  # faint dot grid
             for gy in range(step, int(stage.height()), step):
@@ -1162,10 +1163,10 @@ class Stepper(QWidget):
             r = self.segment(i)
             is_done, is_current = i in done, i == current
             bar = QRectF(r.left(), 0, r.width(), 3)
-            bar_color = faded(LIVE, 0.85) if is_done else INK if is_current else QColor(255, 255, 255, 22)
+            bar_color = faded(LIVE, 0.85) if is_done else theme.ACCENT if is_current else theme.tint(22)
             theme.rrect(p, bar, 1.5, bar_color)
             if i == self._hover and not is_current:
-                theme.rrect(p, QRectF(r.left(), 8, r.width(), r.height() - 8), 8, QColor(255, 255, 255, 6))
+                theme.rrect(p, QRectF(r.left(), 8, r.width(), r.height() - 8), 8, theme.tint(6))
             x = r.left() + 2
             label_color = INK if is_current else INK2 if is_done else INK3
             if step.key:

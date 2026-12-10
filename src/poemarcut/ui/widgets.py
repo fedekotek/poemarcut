@@ -176,7 +176,7 @@ def draw_orb(p: QPainter, store: IconStore | None, currency_id: str, cx: float, 
     pm = store.pixmap(currency_id) if store is not None else None
     if pm is None:
         p.setPen(QPen(HAIR2, 1))
-        p.setBrush(QColor(255, 255, 255, 8))
+        p.setBrush(theme.tint(8))
         p.drawEllipse(QPointF(cx, cy), size * 0.32, size * 0.32)
         return
     p.save()
@@ -202,12 +202,12 @@ def draw_keycap(p: QPainter, x: float, y: float, label: str) -> float:
     p.setFont(f)
     w = max(26.0, p.fontMetrics().horizontalAdvance(label) + 14.0)
     r = QRectF(x, y, w, 22)
-    rrect(p, r.translated(0, 1.5), 6, QColor(0, 0, 0, 200))  # key wall
+    rrect(p, r.translated(0, 1.5), 6, theme.KEY_WALL)  # key wall
     g = QLinearGradient(0, y, 0, y + 22)
-    g.setColorAt(0, QColor("#202023"))
-    g.setColorAt(1, QColor("#151517"))
+    g.setColorAt(0, theme.KEY_TOP)
+    g.setColorAt(1, theme.KEY_BOTTOM)
     rrect(p, r, 6, QBrush(g), HAIR2)
-    hline(p, x + 5, x + w - 5, y + 1, QColor(255, 255, 255, 22))  # top light
+    hline(p, x + 5, x + w - 5, y + 1, theme.sheen(22))  # top light
     theme.text(p, x + w / 2, y + 15, label, f, INK, "c")
     return w
 
@@ -240,8 +240,8 @@ class PointerTip(QWidget):
     PAD_Y = 8.0
     RADIUS = 7.0
     MAX_TEXT_W = 260.0
-    FILL = QColor("#222226")
-    BORDER = QColor(255, 255, 255, 40)
+    FILL = theme.POINTER_TIP
+    BORDER = theme.POINTER_TIP_BORDER
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the (hidden) tip.
@@ -341,7 +341,7 @@ class PointerTip(QWidget):
         p.setPen(QPen(self.BORDER, 1))
         p.drawPath(shape)
         p.setFont(self._font)
-        p.setPen(INK)
+        p.setPen(theme.TIP_INK)
         p.drawText(self._text_rect, int(Qt.TextFlag.TextWordWrap), self.text)
         p.end()
 
@@ -364,19 +364,31 @@ class Label(QLabel):
         """
         super().__init__(text)
         self.setFont(font(size, weight))
+        self._color = color
         self.set_color(color)
+        theme.changes.changed.connect(self._restyle)
 
     def set_color(self, color: QColor) -> None:
         """Change the text colour.
 
         Args:
-            color (QColor): New colour.
+            color (QColor): New colour; a theme token keeps following the theme.
 
         Returns:
             None
 
         """
-        self.setStyleSheet(f"color: {color.name(QColor.NameFormat.HexArgb)}; background: transparent;")
+        self._color = color
+        self._restyle()
+
+    def _restyle(self) -> None:
+        """Write the colour into the style sheet again (after a theme switch recoloured the token).
+
+        Returns:
+            None
+
+        """
+        self.setStyleSheet(f"color: {self._color.name(QColor.NameFormat.HexArgb)}; background: transparent;")
 
 
 class Panel(QWidget):
@@ -571,8 +583,8 @@ class Toggle(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(0.5, 1.5, 33, 17)
-        off = QColor(255, 255, 255, 24)
-        on = QColor(INK)
+        off = QColor(theme.TOGGLE_OFF)
+        on = QColor(theme.ACCENT)
         track = QColor(
             round(off.red() + (on.red() - off.red()) * self._pos),
             round(off.green() + (on.green() - off.green()) * self._pos),
@@ -584,7 +596,10 @@ class Toggle(QAbstractButton):
         rrect(p, r, 8.5, track, HAIR if self._pos < 0.5 else None)  # noqa: PLR2004
         knob_x = 2 + self._pos * 14
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#0b0b0c") if self._pos > 0.5 else QColor("#d4d4d8"))  # noqa: PLR2004
+        if theme.LIFT.alpha():
+            p.setBrush(theme.LIFT)
+            p.drawEllipse(QRectF(knob_x + 0.5, 4.0, 13, 13))
+        p.setBrush(theme.KNOB_ON if self._pos > 0.5 else theme.KNOB_OFF)  # noqa: PLR2004
         p.drawEllipse(QRectF(knob_x + 0.5, 3.5, 13, 13))
         p.end()
 
@@ -672,17 +687,19 @@ class Segmented(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rrect(p, QRectF(self.rect()), 8, theme.FIELD, HAIR2)
+        rrect(p, QRectF(self.rect()), 8, theme.SEG_TRACK, HAIR2)
         x = 3.0
         f = font(12.5, QFont.Weight.Medium)
         for (value, label), w in zip(self._options, self._widths, strict=True):
             selected = value == self._value
             if selected:
+                if theme.LIFT.alpha():
+                    rrect(p, QRectF(x, 4, w, 24), 6, theme.LIFT)
                 g = QLinearGradient(0, 3, 0, 27)
-                g.setColorAt(0, QColor("#26262a"))
-                g.setColorAt(1, QColor("#1d1d20"))
+                g.setColorAt(0, theme.SEG_TOP)
+                g.setColorAt(1, theme.SEG_BOTTOM)
                 rrect(p, QRectF(x, 3, w, 24), 6, QBrush(g), HAIR2)
-            theme.text(p, x + w / 2, 19.5, label, f, INK if selected else INK2, "c")
+            theme.text(p, x + w / 2, 19.5, label, f, theme.ACCENT_TEXT if selected else INK2, "c")
             x += w
         p.end()
 

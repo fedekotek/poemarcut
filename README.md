@@ -66,6 +66,9 @@ Why this is the rule: in large field studies buyers react to the *leftmost digit
 ### Currencies
 Pick your league at the top of **Currencies** (the current challenge league is picked for you on first start). Add any merchant currency (Annulment, Vaal, …) there too. F3 only switches between currencies on your list; items priced in other currencies are lowered in their own currency. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
 
+### Appearance
+**Appearance** switches the window between **Dark** (the default, easy on the eyes next to the game) and **Light**, and the accent between **Mono** and a PoE-style **Gold** for primary buttons, switches, the selected page and the Guide's current step. Changes apply right away, pop-ups included, and a small preview shows the combination.
+
 ### History and stats
 Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV. When you quit after lowering something, a pop-up in the corner of the screen sums up the session for a few seconds ("42 items lowered · 1.30 Divine given up · average cut 12%"); click it to close right away.
 

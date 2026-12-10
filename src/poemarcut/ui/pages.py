@@ -204,7 +204,7 @@ class LadderView(QWidget):
             if cid == highlight:
                 band = QPainterPath()
                 band.addRoundedRect(QRectF(6, ry + 5, w - 12, self.ROW_H - 10), 7, 7)
-                p.fillPath(band, QColor(255, 255, 255, 10))
+                p.fillPath(band, theme.tint(10))
             if i:
                 hline(p, 16, w, ry)
             draw_orb(p, self.c.icons, cid, 31, cy, 26)
@@ -225,7 +225,7 @@ class LadderView(QWidget):
             num_r = unit_l - 25
             theme.text(p, num_r, cy + 5, str(rp.price), num_font, INK, "r")
             ax = num_r - num_w - 26  # one arrow column, clear of the widest number
-            p.setPen(QPen(QColor(255, 255, 255, 45), 1.2, cap=Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(theme.tint(45), 1.2, cap=Qt.PenCapStyle.RoundCap))
             p.drawLine(QPointF(ax, cy), QPointF(ax + 13, cy))
             p.drawLine(QPointF(ax + 9, cy - 3.5), QPointF(ax + 13, cy))
             p.drawLine(QPointF(ax + 9, cy + 3.5), QPointF(ax + 13, cy))
@@ -379,14 +379,14 @@ class RecentView(QWidget):
         theme.text(p, 16, 25, "Recent", font(13, QFont.Weight.Medium), INK)
         label = "View all history"
         f = font(12, QFont.Weight.Medium)
-        lw = theme.text(p, w - 16, 25, label, f, INK if self._hover_link == "history" else INK2, "r")
+        lw = theme.text(p, w - 16, 25, label, f, theme.ACCENT_TEXT if self._hover_link == "history" else INK2, "r")
         self._link = QRectF(w - 16 - lw - 6, 8, lw + 12, 26)
         hline(p, 16, w, self.HEAD_H)
         lines = self._lines()
         self._guide_link = QRectF()
         if not lines:
             base = self.HEAD_H + self.ROW_H / 2 + 5
-            gw = theme.text(p, w - 16, base, "How to use", f, INK if self._hover_link == "guide" else INK2, "r")
+            gw = theme.text(p, w - 16, base, "How to use", f, theme.ACCENT_TEXT if self._hover_link == "guide" else INK2, "r")
             self._guide_link = QRectF(w - 16 - gw - 6, base - 17, gw + 12, 24)
             f_empty = font(12.5)
             empty = f"Hover an item in your shop and press {self._keys()}. Reprices show up here."
@@ -569,7 +569,7 @@ class TryResult(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cy = self.height() / 2
         x = 10.0
-        p.setPen(QPen(QColor(255, 255, 255, 70), 1.3, cap=Qt.PenCapStyle.RoundCap))
+        p.setPen(QPen(theme.tint(70), 1.3, cap=Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(x, cy), QPointF(x + 14, cy))
         p.drawLine(QPointF(x + 10, cy - 3.5), QPointF(x + 14, cy))
         p.drawLine(QPointF(x + 10, cy + 3.5), QPointF(x + 14, cy))

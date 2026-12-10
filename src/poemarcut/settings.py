@@ -168,6 +168,8 @@ class GuiSettings(BaseModel):
     show_toast: bool = Field(default=True, description="Show a short pop-up near the cursor after each reprice")
     sounds: bool = Field(default=False, description="Play a soft click after each copy and reprice, and a low tone when something goes wrong")
     guide_seen: bool = Field(default=False, description="The how-to guide was finished or left once; until then it opens at start")
+    theme: Literal["dark", "light"] = Field(default="dark", description="Window colours: dark or light")
+    accent: Literal["mono", "gold"] = Field(default="mono", description="Colour of buttons, switches and the selected page: mono or gold")
 
 
 class CurrencySettings(BaseModel):

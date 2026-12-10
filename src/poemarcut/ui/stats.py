@@ -413,7 +413,7 @@ class StatsRow(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         for i, n in enumerate(counts):
             h = max(2.0, r.height() * n / top) if n else 1.5
-            color = INK if i == len(counts) - 1 else QColor(255, 255, 255, 46 if n else 18)
+            color = INK if i == len(counts) - 1 else theme.tint(46 if n else 18)
             path = QPainterPath()
             path.addRoundedRect(QRectF(x, r.bottom() - h, bar_w, h), 1.5, 1.5)
             p.fillPath(path, color)
@@ -447,7 +447,7 @@ def draw_arrow(p: QPainter, x: float, cy: float, length: float = 10.0) -> None:
         None
 
     """
-    p.setPen(QPen(QColor(255, 255, 255, 50), 1.2, cap=Qt.PenCapStyle.RoundCap))
+    p.setPen(QPen(theme.tint(50), 1.2, cap=Qt.PenCapStyle.RoundCap))
     p.drawLine(QPointF(x, cy), QPointF(x + length, cy))
     p.drawLine(QPointF(x + length - 3, cy - 3), QPointF(x + length, cy))
     p.drawLine(QPointF(x + length - 3, cy + 3), QPointF(x + length, cy))

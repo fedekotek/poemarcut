@@ -77,9 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setQuitOnLastWindowClosed(False)  # the window may hide in the tray
     theme.load_fonts()
     app.setFont(theme.font(13))
-    app.setStyleSheet(theme.STYLE_SHEET)
 
     sm = settings.settings_manager
+    theme.apply(sm.settings.gui.theme, sm.settings.gui.accent)  # colours and the style sheet, before any widget is built
     controller = Controller(sm)
     window = MainWindow(controller)
     gui = sm.settings.gui

@@ -311,8 +311,8 @@ class Toast(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(4, 4, -4, -6)
         for i in range(4, 0, -1):
-            theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, QColor(0, 0, 0, 18))
-        theme.rrect(p, r, 12, QColor(17, 17, 19, 245), QColor(255, 255, 255, 28))
+            theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, theme.shadow(18))
+        theme.rrect(p, r, 12, theme.TOAST, theme.TOAST_BORDER)
         cy = r.center().y()
         x = r.left() + PAD_X
         parts = self._parts()
@@ -330,7 +330,7 @@ class Toast(QWidget):
                 x += theme.text(p, x, cy + 5, shown, f, color)
                 if ev.kind == "repriced" and i == 0:
                     x += 10
-                    p.setPen(QPen(QColor(255, 255, 255, 70), 1.3, cap=Qt.PenCapStyle.RoundCap))
+                    p.setPen(QPen(theme.tint(70), 1.3, cap=Qt.PenCapStyle.RoundCap))
                     p.drawLine(QPointF(x, cy), QPointF(x + 14, cy))
                     p.drawLine(QPointF(x + 10, cy - 3.5), QPointF(x + 14, cy))
                     p.drawLine(QPointF(x + 10, cy + 3.5), QPointF(x + 14, cy))
@@ -482,8 +482,8 @@ class SessionSummary(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(4, 4, -4, -6)
         for i in range(4, 0, -1):
-            theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, QColor(0, 0, 0, 18))
-        theme.rrect(p, r, 12, QColor(17, 17, 19, 245), QColor(255, 255, 255, 28))
+            theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, theme.shadow(18))
+        theme.rrect(p, r, 12, theme.TOAST, theme.TOAST_BORDER)
         title, strong, plain = self._fonts()
         x = r.left() + PAD_X
         top = r.top() + PAD_Y + 12
