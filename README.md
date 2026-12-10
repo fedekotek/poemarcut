@@ -36,7 +36,7 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 4. Press `F2` (or right-click) to open the item's price dialog.
 5. Press `F3` to set the new price, switch currency if needed, and confirm.
 
-A small pop-up near the cursor shows what F1 copied and what F3 did, including how many times PoEMarcut has lowered that item ("lowered 3 times", amber from the third time). Turn these off in **Window**; problems always show. `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
+A small pop-up near the cursor shows what F1 copied and what F3 did, including how many times PoEMarcut has lowered that item ("lowered 3 times", amber from the third time). F1 also says when it was last lowered ("lowered 3 times · last 2 d ago"), so you can spot an item that isn't selling before you cut it again. Turn these off in **Window**; problems always show. **Window → Sounds** (off by default) plays a soft click after each copy and reprice and a low tone when something goes wrong, handy when the pop-up can't show over the game. `F6` pauses the hotkeys; the switch at the bottom of the sidebar, or **Hotkeys on** in the tray icon's right-click menu, turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
 
 If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkeys** and press `F4` (Enter) after F3.
 
@@ -65,7 +65,7 @@ Why this is the rule: in large field studies buyers react to the *leftmost digit
 Pick your league at the top of **Currencies** (the current challenge league is picked for you on first start). Add any merchant currency (Annulment, Vaal, …) there too. F3 only switches between currencies on your list; items priced in other currencies are lowered in their own currency. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
 
 ### History and stats
-Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV.
+Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV. When you quit after lowering something, a pop-up in the corner of the screen sums up the session for a few seconds ("42 items lowered · 1.30 Divine given up · average cut 12%"); click it to close right away.
 
 ### About and updates
 **About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
@@ -82,7 +82,7 @@ Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/deve
 > Reading from the screen or clipboard may only be performed once per manual key press.
 
 ### Developer mode (use at your own risk)
-**Hotkeys → Developer mode** adds a one-key reprice (F5 by default) that copies the item, opens its price dialog and reprices it in a single press. That is three game actions and two clipboard reads per key press, which **breaks the policy above and can get your account banned**. It's off by default, asks you to confirm before it turns on, and the sidebar shows when it's on. F1, F2 and F3 keep working one action at a time either way. Don't turn it on unless you accept that risk.
+**Hotkeys → Developer mode** adds a one-key reprice (F5 by default) that copies the item, opens its price dialog and reprices it in a single press. That is three game actions and two clipboard reads per key press, which **breaks the policy above and can get your account banned**. It's off by default, asks you to confirm before it turns on (also when you turn it on from the tray menu), and the sidebar shows when it's on. F1, F2 and F3 keep working one action at a time either way. Don't turn it on unless you accept that risk.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 

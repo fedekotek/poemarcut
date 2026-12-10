@@ -15,7 +15,6 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QAction,
     QBrush,
     QCloseEvent,
     QColor,
@@ -41,7 +40,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import settings
+from poemarcut import settings, sound
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
@@ -57,7 +56,7 @@ from poemarcut.ui.pages import (
 )
 from poemarcut.ui.snackbar import Snackbar
 from poemarcut.ui.theme import AMBER, HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
-from poemarcut.ui.toast import Toast
+from poemarcut.ui.toast import SessionSummary, Toast
 from poemarcut.ui.widgets import Toggle
 
 logger = logging.getLogger(__name__)
@@ -565,6 +564,8 @@ class Sidebar(QWidget):
 class MainWindow(QWidget):
     """The app window."""
 
+    SUMMARY_MS = 3000  # how long the session summary shows before the app quits (tests set 0)
+
     def __init__(self, controller: Controller) -> None:  # noqa: PLR0915
         """Create the window and its pages.
 
@@ -585,6 +586,7 @@ class MainWindow(QWidget):
         self.setMinimumSize(MIN_SIZE + QSize(2 * SHADOW, 2 * SHADOW))
         self._grain = _grain()
         self._quitting = False
+        self._quit_done = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(SHADOW, SHADOW, SHADOW, SHADOW)
@@ -622,7 +624,13 @@ class MainWindow(QWidget):
         outer.addLayout(body, 1)
 
         self.toast = Toast(controller.icons)
-        self.tray = self._make_tray()
+        self.summary = SessionSummary()
+        self.summary.clicked.connect(self._finish_quit)
+        self._quit_timer = QTimer(self)
+        self._quit_timer.setSingleShot(True)
+        self._quit_timer.timeout.connect(self._finish_quit)
+        self.tray_menu = self._make_tray_menu()
+        self.tray = self._make_tray(self.tray_menu)
 
         self.title_bar.close_clicked.connect(self.quit)
         self.title_bar.minimize_clicked.connect(self.minimize)
@@ -683,8 +691,41 @@ class MainWindow(QWidget):
         """
         self.show_page(self.pages.index(self.guide))
 
-    def _make_tray(self) -> QSystemTrayIcon | None:
-        """Create the tray icon and its menu.
+    def _make_tray_menu(self) -> QMenu:
+        """Create the tray icon's menu: open, the hotkeys and developer mode switches, and quit.
+
+        The checks follow the app both ways: a change made in the window (or by F6) shows in the menu.
+        The menu is made even without a system tray, so it is always there to test.
+
+        Returns:
+            QMenu: The menu.
+
+        """
+        menu = QMenu(self)
+        menu.setStyleSheet("QMenu::separator { height: 1px; background: rgba(255,255,255,0.10); margin: 4px 8px; }")
+        self.tray_open = menu.addAction("Open PoEMarcut")
+        self.tray_open.triggered.connect(self.restore)
+        menu.addSeparator()
+        self.tray_hotkeys = menu.addAction("Hotkeys on")
+        self.tray_hotkeys.setCheckable(True)
+        self.tray_hotkeys.setChecked(self.c.hotkeys_enabled)
+        # `triggered` only fires for the user's clicks, so setting the check to follow the app doesn't loop back.
+        self.tray_hotkeys.triggered.connect(lambda on: self.c.set_hotkeys(enabled=on))
+        self.c.hotkeys_changed.connect(self.tray_hotkeys.setChecked)
+        self.tray_dev = menu.addAction("Developer mode")
+        self.tray_dev.setCheckable(True)
+        self.tray_dev.setChecked(bool(self.sm.settings.logic.dev_mode))
+        self.tray_dev.triggered.connect(self._on_tray_dev_mode)
+        menu.addSeparator()
+        self.tray_quit = menu.addAction("Quit")
+        self.tray_quit.triggered.connect(self.quit)
+        return menu
+
+    def _make_tray(self, menu: QMenu) -> QSystemTrayIcon | None:
+        """Create the tray icon.
+
+        Args:
+            menu (QMenu): Its right-click menu.
 
         Returns:
             QSystemTrayIcon | None: The tray icon, or None without a system tray.
@@ -694,28 +735,33 @@ class MainWindow(QWidget):
             return None
         tray = QSystemTrayIcon(app_icon(), self)
         tray.setToolTip("PoEMarcut")
-        menu = QMenu()
-        show = QAction("Show PoEMarcut", menu)
-        show.triggered.connect(self.restore)
-        hotkeys = QAction("Hotkeys on", menu)
-        hotkeys.setCheckable(True)
-        hotkeys.setChecked(self.c.hotkeys_enabled)
-        hotkeys.toggled.connect(lambda on: self.c.set_hotkeys(enabled=on))
-        self.c.hotkeys_changed.connect(lambda on: (hotkeys.blockSignals(True), hotkeys.setChecked(on), hotkeys.blockSignals(False)))  # noqa: FBT003
-        quit_action = QAction("Quit", menu)
-        quit_action.triggered.connect(self.quit)
-        menu.addAction(show)
-        menu.addAction(hotkeys)
-        menu.addSeparator()
-        menu.addAction(quit_action)
         tray.setContextMenu(menu)
         tray.activated.connect(lambda reason: self.restore() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
-        self._tray_menu = menu
         tray.show()
         return tray
 
+    def _on_tray_dev_mode(self, on: bool) -> None:  # noqa: FBT001
+        """Turn developer mode off at once from the tray, or show its warning in the window before turning it on.
+
+        Args:
+            on (bool): The menu check's new state.
+
+        Returns:
+            None
+
+        """
+        if not on:
+            self.sm.update("logic", dev_mode=False)
+            return
+        self.tray_dev.setChecked(bool(self.sm.settings.logic.dev_mode))  # stays off until the user confirms
+        if self.sm.settings.logic.dev_mode:
+            return
+        self.restore()
+        self.show_dev_mode()
+        self.hotkeys.dev.ask()
+
     def _on_event(self, event: HotkeyEvent) -> None:
-        """Show a pop-up for a hotkey event.
+        """Play the sound and show the pop-up for a hotkey event.
 
         Args:
             event (HotkeyEvent): What happened.
@@ -724,11 +770,19 @@ class MainWindow(QWidget):
             None
 
         """
+        if self.sm.settings.gui.sounds:  # independent of the pop-up switch: it's for when the pop-up can't be seen
+            sound.play(event.kind)
         # The pop-up switch only covers the routine "copied"/"repriced" confirmations; warnings and errors
         # (dialog not open, price not readable, ...) always show, or the hotkey would seem to do nothing.
         if event.kind in TOAST_OPTIONAL_KINDS and not self.sm.settings.gui.show_toast:
             return
-        self.toast.show_event(event, times_lowered=self.c.times_lowered(event) if event.kind == "repriced" else 0)
+        if event.kind == "repriced":
+            self.toast.show_event(event, times_lowered=self.c.times_lowered(event))
+        elif event.kind == "copied":
+            times, last = self.c.item_memory(event)
+            self.toast.show_event(event, times_lowered=times, last_lowered=last)
+        else:
+            self.toast.show_event(event)
 
     def _on_setting(self, field: str, value: object) -> None:
         """Apply window settings.
@@ -743,6 +797,8 @@ class MainWindow(QWidget):
         """
         if field == "gui.always_on_top":
             self._apply_on_top(bool(value))
+        elif field == "logic.dev_mode":
+            self.tray_dev.setChecked(bool(value))
         elif field == "keys.stop_key":
             self.sidebar.update()  # the card names the pause key
 
@@ -789,18 +845,55 @@ class MainWindow(QWidget):
         self.activateWindow()
 
     def quit(self) -> None:
-        """Save, stop the hotkeys and quit.
+        """Save, stop the hotkeys and quit; after a session with reprices, sum it up for a moment first.
+
+        Calling it again while quitting does nothing.
 
         Returns:
             None
 
         """
+        if self._quitting:
+            return
         self._quitting = True
         self._save_geometry()
         self.toast.hide()
+        self.c.shutdown()
+        stats = self.c.history.stats()
+        area = self._summary_area()  # before hiding the tray icon, whose screen it uses
         if self.tray is not None:
             self.tray.hide()
-        self.c.shutdown()
+        if stats.session < 1:
+            self._finish_quit()
+            return
+        self.hide()
+        self.summary.show_stats(stats, area)
+        self._quit_timer.start(self.SUMMARY_MS)
+
+    def _summary_area(self) -> QRect:
+        """Return the screen area for the quit summary: the screen with the tray icon, else the window's.
+
+        Returns:
+            QRect: Available geometry (without the taskbar) of that screen.
+
+        """
+        tray = self.tray.geometry() if self.tray is not None else QRect()
+        screen = QApplication.screenAt(tray.center()) if tray.isValid() else None
+        screen = screen or self.screen() or QApplication.primaryScreen()
+        return screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 720)
+
+    def _finish_quit(self) -> None:
+        """Really quit: close the summary and the window, and end the app (only once).
+
+        Returns:
+            None
+
+        """
+        if self._quit_done:
+            return
+        self._quit_done = True
+        self._quit_timer.stop()
+        self.summary.hide()
         self.close()
         app = QApplication.instance()
         if app is not None:

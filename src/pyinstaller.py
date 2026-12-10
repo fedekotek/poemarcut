@@ -53,6 +53,7 @@ def install() -> None:
             "--splash=" + str(PROJ_ROOT / "assets" / "splash.png"),
             "--add-data=" + str(PROJ_ROOT / "assets" / "icon.ico") + os.pathsep + "assets",
             "--add-data=" + str(PROJ_ROOT / "assets" / "fonts") + os.pathsep + "assets/fonts",
+            "--add-data=" + str(PROJ_ROOT / "assets" / "sounds" / "*.wav") + os.pathsep + "assets/sounds",
         ]
     )
 
