@@ -114,11 +114,11 @@ def overview_tiles(stats: Stats, session_start: float) -> list[Tile]:
     first = f"{first_at.day} {first_at.strftime('%b')}" if first_at else ""
     avg = f"{MINUS}{stats.avg_cut:.0f}%" if stats.avg_cut is not None else "\u2013"
     if stats.avg_scope == "session":
-        avg_info = f"Average real value cut this session. {stats.switched} of {stats.session} switched to a cheaper currency."
+        avg_info = f"How much real value each reprice took off this session, on average. {stats.switched} of {stats.session} moved to a cheaper currency."
     elif stats.avg_scope == "all":
-        avg_info = "Average real value cut over all your reprices (none yet this session)."
+        avg_info = "How much real value each reprice took off, on average. Nothing this session yet, so this is all time."
     else:
-        avg_info = "Average real value cut. Shows up after your first reprice."
+        avg_info = "How much real value each reprice takes off, on average. Shows up after your first one."
     return [
         Tile("This session", compact(stats.session), f"Reprices since you opened the app at {since}." if since else "Reprices since you opened the app."),
         Tile("Today", compact(stats.today), "Reprices today. The bars show the last 14 days, today on the right.", stats.per_day),
@@ -142,7 +142,7 @@ def history_tiles(stats: Stats, session_start: float) -> list[Tile]:
     tiles[3] = Tile(
         "Given up today",
         fmt_divines(stats.value_cut_today),
-        f"Value taken off your prices today, in {VALUE_UNIT_NAME} at the prices of the moment.",
+        f"What today's reprices took off, in {VALUE_UNIT_NAME} at the prices back then.",
         unit=VALUE_UNIT_NAME,
     )
     return tiles

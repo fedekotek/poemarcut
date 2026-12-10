@@ -798,7 +798,7 @@ class PricingPage(Page):
             None
 
         """
-        super().__init__("Pricing", "How F3 works out the new price.")
+        super().__init__("Pricing", f"How {controller.key('calcprice_key')} works out the new price.")
         self.c = controller
         sm = controller.settings_manager
         lg = sm.settings.logic
@@ -1029,19 +1029,21 @@ class PricingPage(Page):
         s = self.switch_above.value()
         m = self.max_cut.value()
         f3 = self.c.key("calcprice_key")
+        self.subtitle.setText(f"How {f3} works out the new price.")
         for row in (self.discount_row, self.switch_row, self.max_row):
             row.hint.setVisible(True)
         self.discount_row.hint.setText(f"How much each {f3} press lowers a price. At {d}%, 100 becomes {100 - d}.")
         example = self._switch_example()
         self.switch_row.hint.setText(
-            f"Prices are whole numbers, so small ones can't drop by exactly {d}%: 2 can only go to 1, a 50% cut. "
-            f"When the cut in the item's own currency would be more than {s}%, {f3} uses a cheaper currency from your list instead"
-            + (f" (today, {example})." if example else ".")
+            f"When cutting in the item's own currency would take off more than {s}%, {f3} moves to a cheaper currency "
+            "on your list"
+            + (f". Today, {example}." if example else ".")
+            + f" Small prices need this: 2 can only drop to 1, which is 50%, not {d}%."
         )
-        extra = " The minimum discount can go past this." if self.min_toggle.isChecked() else ""
+        extra = " The minimum cut can go past this." if self.min_toggle.isChecked() else ""
         self.max_row.hint.setText(
-            f"{f3} never lowers a price by more than {m}% in one press. If no currency in your list gets that close, "
-            f"it leaves the price alone; time to vendor it.{extra}"
+            f"{f3} never takes more than {m}% off in one press. If none of your currencies gets that close, "
+            f"it leaves the price alone. Time to vendor it.{extra}"
         )
         floor_cid = self.floor_currency.current_currency() or "exalted"
         self.floor_row.hint.setText(
@@ -1224,8 +1226,8 @@ class CurrenciesPage(Page):
         """
         super().__init__(
             "Currencies",
-            "F3 only switches between currencies on this list, most valuable first. "
-            "Items in other currencies are lowered in their own currency.",
+            f"{controller.key('calcprice_key')} only switches between the currencies on this list, most valuable first. "
+            "Items priced in anything else are lowered in their own currency.",
         )
         self.c = controller
         sm = controller.settings_manager
@@ -1248,7 +1250,7 @@ class CurrenciesPage(Page):
         self.per_league = Toggle(checked=sm.settings.currency.separate_league_settings)
         self.per_league_row = league.add_row(
             "Separate settings for each league",
-            "Remember the Pricing settings and this currency list for each league. Switching league brings back that league's.",
+            "Each league keeps its own Pricing settings and currency list, and switching league brings them back.",
             self.per_league,
         )
         self.league_panel = self.add(league)
@@ -1362,7 +1364,7 @@ class CurrenciesPage(Page):
             self.add_row.hint.setText("Every merchant currency is already in your list.")
             return
         if new not in self.c.prices.currencies:
-            self.add_row.hint.setText("No live price for this currency, so F3 can't convert into it.")
+            self.add_row.hint.setText(f"No live price for this currency, so {self.c.key('calcprice_key')} can't convert into it.")
             return
         trial = [*self.c.ladder(), new]
         trial.sort(key=lambda c: -(self.c.prices.currencies[c].value if c in self.c.prices.currencies else 0))
@@ -1382,10 +1384,13 @@ class CurrenciesPage(Page):
         if rp is not None and rp.currency == new:
             effect = f" At price 1, a {short_name(above)} would become {rp.price} {short_name(new)}."
         elif rp is not None:
-            effect = f" F3 wouldn't use it at price 1: {short_name(above)} still goes to {rp.price} {short_name(rp.currency)}."
+            effect = (
+                f" {self.c.key('calcprice_key')} wouldn't use it at price 1: "
+                f"{short_name(above)} still goes to {rp.price} {short_name(rp.currency)}."
+            )
         else:
             effect = ""
-        low = " Few trades, so its rate is less reliable." if self.c.prices.is_low_volume(new) else ""
+        low = " It barely trades, so its price is less reliable." if self.c.prices.is_low_volume(new) else ""
         self.add_row.hint.setText(where + effect + low)
 
     def _add(self) -> None:

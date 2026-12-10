@@ -106,7 +106,7 @@ def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
 
     hint = page.add_row.hint.text()
     assert "between Chaos and Exalted" in hint
-    assert "Few trades" in hint
+    assert "barely trades" in hint
 
 
 def test_duplicate_hotkey_is_refused(window: MainWindow) -> None:

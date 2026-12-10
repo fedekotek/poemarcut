@@ -45,8 +45,8 @@ POLICY_QUOTES: tuple[tuple[str, str], ...] = (
             "for you as well as your users."
         ),
         (
-            "So by default every key does one action. Developer mode (Hotkeys tab, off by default) merges them into "
-            "one key against these rules, at your own risk. PoEMarcut has no automation, not even as an option."
+            "Out of the box every key does one action. Developer mode (on the Hotkeys page, off unless you turn it on) "
+            "puts three into one key, against these rules, at your own risk. Nothing in PoEMarcut runs on its own."
         ),
     ),
 )

@@ -255,10 +255,10 @@ def test_average_cut_tile_says_which_period(qapp: QApplication) -> None:  # noqa
 
     assert session[3].value == "\u221212%"
     assert "this session" in session[3].info
-    assert "2 of 5 switched" in session[3].info
-    assert "all your reprices" in all_time[3].info
+    assert "2 of 5 moved" in session[3].info
+    assert "so this is all time" in all_time[3].info
     assert empty[3].value == "\u2013"
-    assert "first reprice" in empty[3].info
+    assert "after your first one" in empty[3].info
 
 
 def test_session_tile_says_when_the_app_opened(qapp: QApplication) -> None:  # noqa: ARG001

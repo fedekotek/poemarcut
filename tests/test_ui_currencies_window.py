@@ -80,7 +80,7 @@ def test_currency_list_has_no_row_numbers(window: MainWindow, monkeypatch: pytes
 def test_currencies_subtitle_says_f3_stays_on_the_list(window: MainWindow) -> None:
     text = currencies_page(window).subtitle.text()
 
-    assert "only switches between currencies on this list" in text
+    assert "only switches between the currencies on this list" in text
     assert "own currency" in text
 
 
