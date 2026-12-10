@@ -1,13 +1,21 @@
-"""A small pop-up near the cursor after a reprice. It never takes focus or receives clicks."""
+"""Small pop-ups: one near the cursor after a hotkey, and the session summary when quitting.
+
+The hotkey pop-up never takes focus or receives clicks; the summary sits in the screen's corner and a click
+closes it.
+"""
+
+import time
 
 from PyQt6.QtCore import (
     QEasingCurve,
     QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
     Qt,
     QTimer,
+    pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
@@ -15,16 +23,18 @@ from PyQt6.QtGui import (
     QFont,
     QFontMetricsF,
     QGuiApplication,
+    QMouseEvent,
     QPainter,
     QPaintEvent,
     QPen,
 )
 from PyQt6.QtWidgets import QWidget
 
-from poemarcut.history import STUCK_AFTER
+from poemarcut.history import STUCK_AFTER, Stats
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
-from poemarcut.ui.fmt import MINUS, short_name
+from poemarcut.ui.fmt import MINUS, fmt_age, short_name
+from poemarcut.ui.stats import fmt_value
 from poemarcut.ui.theme import AMBER, DANGER, INK, INK2, INK3, font
 from poemarcut.ui.widgets import IconStore, draw_orb
 
@@ -34,6 +44,23 @@ FADE_MS = 350
 MAX_TEXT_W = 420
 PAD_X = 14
 PAD_Y = 10
+COPIED_NAME = 2  # index of the item name in a copy's pieces; it is shortened first when space runs out
+SUMMARY_MARGIN = 16  # gap between the quit summary and the screen's corner (above the taskbar)
+
+
+def times_text(times: int) -> str:
+    """Say a count of times in words.
+
+    Args:
+        times (int): How many times.
+
+    Returns:
+        str: "once", "twice" or e.g. "3 times".
+
+    """
+    if times == 1:
+        return "once"
+    return "twice" if times == 2 else f"{times} times"  # noqa: PLR2004
 
 
 def lowered_text(times: int) -> str:
@@ -48,7 +75,45 @@ def lowered_text(times: int) -> str:
     """
     if times < 2:  # noqa: PLR2004
         return ""
-    return "lowered twice" if times == 2 else f"lowered {times} times"  # noqa: PLR2004
+    return f"lowered {times_text(times)}"
+
+
+def memory_text(times: int, last_at: float | None, now: float | None = None) -> str:
+    """Say what PoEMarcut did to a copied item before, for the copy pop-up.
+
+    Args:
+        times (int): Saved reprices of the item (before this copy).
+        last_at (float | None): Unix time of the latest one, if known.
+        now (float | None): Current Unix time; defaults to the clock.
+
+    Returns:
+        str: e.g. "lowered 3 times \u00b7 last 2 d ago", "lowered once \u00b7 5 h ago", or "" for an item never lowered.
+
+    """
+    if times < 1:
+        return ""
+    text = f"lowered {times_text(times)}"
+    if last_at is None:
+        return text
+    ago = fmt_age(max(0.0, (time.time() if now is None else now) - last_at))
+    last = "" if times == 1 or ago == "just now" else "last "  # "lowered once \u00b7 last 2 d ago" says "last" twice
+    return f"{text} \u00b7 {last}{ago}"
+
+
+def count_style(times: int) -> tuple[QFont, QColor]:
+    """Return the font and colour of a "lowered N times" note.
+
+    Amber from `STUCK_AFTER` times, like the History tab's "Repriced most" list: the item may not be selling.
+
+    Args:
+        times (int): The count the note shows.
+
+    Returns:
+        tuple[QFont, QColor]: Font and colour.
+
+    """
+    stuck = times >= STUCK_AFTER
+    return font(12.5, QFont.Weight.Medium if stuck else QFont.Weight.Normal), AMBER if stuck else INK3
 
 
 class Toast(QWidget):
@@ -78,6 +143,7 @@ class Toast(QWidget):
         self.icons = icons
         self.event: HotkeyEvent | None = None
         self.times_lowered = 0
+        self.last_lowered: float | None = None
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._fade_out)
@@ -86,12 +152,14 @@ class Toast(QWidget):
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._on_fade_done)
 
-    def show_event(self, event: HotkeyEvent, times_lowered: int = 0) -> None:
+    def show_event(self, event: HotkeyEvent, times_lowered: int = 0, last_lowered: float | None = None) -> None:
         """Show an event near the mouse cursor.
 
         Args:
             event (HotkeyEvent): What happened.
-            times_lowered (int): For a reprice, how many times PoEMarcut has lowered this item, this one included.
+            times_lowered (int): How many times PoEMarcut has lowered this item: for a reprice this one
+                included, for a copy the ones before it.
+            last_lowered (float | None): For a copy, when the item was last lowered (Unix time).
 
         Returns:
             None
@@ -99,6 +167,7 @@ class Toast(QWidget):
         """
         self.event = event
         self.times_lowered = times_lowered
+        self.last_lowered = last_lowered
         width, height = self._content_size()
         self.resize(width + 2 * PAD_X + 8, height + 2 * PAD_Y + 10)
         pos = QCursor.pos() + QPoint(18, 22)
@@ -172,16 +241,34 @@ class Toast(QWidget):
             ]
             times = lowered_text(self.times_lowered)
             if times:
-                # Amber from the 3rd time, like the History tab's "Repriced most" list: it may not be selling.
-                parts.append((times, None, font(12.5, QFont.Weight.Medium if self.times_lowered >= STUCK_AFTER else QFont.Weight.Normal), AMBER if self.times_lowered >= STUCK_AFTER else INK3))
+                parts.append((times, None, *count_style(self.times_lowered)))
             return parts
         if ev.kind == "copied":
-            return [
+            parts = [
                 ("Copied", None, font(13.5), INK2),
                 (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
                 (ev.item_name or "", None, font(12.5), INK3),
             ]
+            memory = memory_text(self.times_lowered, self.last_lowered)
+            if memory:
+                parts.append((memory, None, *count_style(self.times_lowered)))
+            return parts
         return []
+
+    def _room_after(self, parts: list[tuple[str, str | None, QFont, QColor]], index: int) -> float:
+        """Return the width to keep free after a piece, so a long item name gives way to the note after it.
+
+        Args:
+            parts (list[tuple[str, str | None, QFont, QColor]]): The pieces, from `_parts`.
+            index (int): The piece about to be drawn.
+
+        Returns:
+            float: Width of the later pieces and their gaps for a copy's item name, otherwise 0.
+
+        """
+        if self.event is None or self.event.kind != "copied" or index != COPIED_NAME:
+            return 0.0
+        return sum(QFontMetricsF(f).horizontalAdvance(text) + 10 for text, _icon, f, _c in parts[index + 1 :] if text)
 
     def _content_size(self) -> tuple[int, int]:
         """Measure the content.
@@ -239,7 +326,7 @@ class Toast(QWidget):
                 if icon:
                     draw_orb(p, self.icons, icon, x + 8, cy, 18)
                     x += 22
-                shown = QFontMetricsF(f).elidedText(text, Qt.TextElideMode.ElideRight, max(0.0, right - x))
+                shown = QFontMetricsF(f).elidedText(text, Qt.TextElideMode.ElideRight, max(0.0, right - x - self._room_after(parts, i)))
                 x += theme.text(p, x, cy + 5, shown, f, color)
                 if ev.kind == "repriced" and i == 0:
                     x += 10
@@ -257,4 +344,155 @@ class Toast(QWidget):
             p.setFont(font(13, QFont.Weight.Medium))
             p.setPen(INK)
             p.drawText(text_rect, int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), ev.message)
+        p.end()
+
+
+MIN_SHOWN_VALUE = 0.01  # Divine; less than this isn't worth a mention in the quit summary
+
+
+def summary_segments(stats: Stats) -> list[list[tuple[str, bool]]]:
+    """Return the pieces of the quit summary, each as text segments and whether to stress them.
+
+    Args:
+        stats (Stats): History stats; only the session's numbers are used.
+
+    Returns:
+        list[list[tuple[str, bool]]]: e.g. ``[[("42", True), (" items lowered", False)],
+        [("1.30 Divine", True), (" given up", False)], [("average cut ", False), ("12%", True)]]``.
+
+    """
+    count = stats.session
+    pieces = [[(f"{count:,}", True), (" item lowered" if count == 1 else " items lowered", False)]]
+    if stats.value_cut_session >= MIN_SHOWN_VALUE:
+        pieces.append([(fmt_value(stats.value_cut_session), True), (" given up", False)])
+    if stats.avg_scope == "session" and stats.avg_cut is not None:
+        pieces.append([("average cut ", False), (f"{stats.avg_cut:.0f}%", True)])
+    return pieces
+
+
+def summary_text(stats: Stats) -> str:
+    """Sum up the session in one line.
+
+    Args:
+        stats (Stats): History stats.
+
+    Returns:
+        str: e.g. "This session: 42 items lowered \u00b7 1.30 Divine given up \u00b7 average cut 12%".
+
+    """
+    return "This session: " + " \u00b7 ".join("".join(text for text, _ in piece) for piece in summary_segments(stats))
+
+
+class SessionSummary(QWidget):
+    """What this session did, shown in the screen's corner for a moment while the app quits. A click closes it."""
+
+    clicked = pyqtSignal()
+
+    TITLE = "This session"
+    HINT = "PoEMarcut is closing \u00b7 click to skip"
+    LINE_GAP = 22  # from the title's baseline to the numbers' baseline
+
+    def __init__(self) -> None:
+        """Create the (hidden) pop-up.
+
+        Returns:
+            None
+
+        """
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pieces: list[list[tuple[str, bool]]] = []
+
+    @staticmethod
+    def _fonts() -> tuple[QFont, QFont, QFont]:
+        """Return the title, number and word fonts.
+
+        Returns:
+            tuple[QFont, QFont, QFont]: Fonts.
+
+        """
+        return font(11.5, QFont.Weight.Medium), font(13.5, QFont.Weight.Medium, tnum=True), font(13.5)
+
+    def _line_width(self) -> float:
+        """Measure the line of numbers.
+
+        Returns:
+            float: Width in pixels.
+
+        """
+        _title, strong, plain = self._fonts()
+        sep = QFontMetricsF(plain).horizontalAdvance(" \u00b7 ")
+        width = sum(QFontMetricsF(strong if stressed else plain).horizontalAdvance(text) for piece in self.pieces for text, stressed in piece)
+        return width + sep * max(0, len(self.pieces) - 1)
+
+    def show_stats(self, stats: Stats, area: QRect) -> None:
+        """Show the session's numbers in the bottom-right corner of a screen area.
+
+        Args:
+            stats (Stats): History stats.
+            area (QRect): Available screen area (without the taskbar), e.g. the one holding the tray.
+
+        Returns:
+            None
+
+        """
+        self.pieces = summary_segments(stats)
+        title, _strong, _plain = self._fonts()
+        header = QFontMetricsF(title).horizontalAdvance(self.TITLE) + 24 + QFontMetricsF(font(11.5)).horizontalAdvance(self.HINT)
+        width = int(max(self._line_width(), header)) + 2 * PAD_X + 12
+        height = 2 * PAD_Y + self.LINE_GAP + 22
+        self.resize(width, height)
+        self.move(area.right() + 1 - width - SUMMARY_MARGIN, area.bottom() + 1 - height - SUMMARY_MARGIN)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Close now when clicked.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the pop-up like the hotkey pop-up: a title line, then the numbers.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(4, 4, -4, -6)
+        for i in range(4, 0, -1):
+            theme.rrect(p, r.adjusted(-i, -i + 2, i, i + 2), 12 + i, QColor(0, 0, 0, 18))
+        theme.rrect(p, r, 12, QColor(17, 17, 19, 245), QColor(255, 255, 255, 28))
+        title, strong, plain = self._fonts()
+        x = r.left() + PAD_X
+        top = r.top() + PAD_Y + 12
+        theme.text(p, x, top, self.TITLE, title, INK2)
+        theme.text(p, r.right() - PAD_X, top, self.HINT, font(11.5), INK3, align="r")
+        y = top + self.LINE_GAP
+        for i, piece in enumerate(self.pieces):
+            if i:
+                x += theme.text(p, x, y, " \u00b7 ", plain, INK3)
+            for text, stressed in piece:
+                x += theme.text(p, x, y, text, strong if stressed else plain, INK if stressed else INK2)
         p.end()

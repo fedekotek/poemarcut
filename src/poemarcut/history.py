@@ -151,6 +151,7 @@ class Stats:
         switched: Reprices that moved to another currency, this session.
         per_day: Reprices per day for the last `SPARK_DAYS` days, oldest first, today last.
         value_cut_today: Value given up today, in the primary currency (usually divines).
+        value_cut_session: Value given up this session, in the primary currency.
         first_at: Time of the oldest saved reprice, or None.
         stuck: Items repriced `STUCK_AFTER`+ times in the last `STUCK_DAYS` days, most first: (name, count, latest entry).
 
@@ -164,6 +165,7 @@ class Stats:
     switched: int = 0
     per_day: tuple[int, ...] = ()
     value_cut_today: float = 0.0
+    value_cut_session: float = 0.0
     first_at: float | None = None
     stuck: tuple[tuple[str, int, Entry], ...] = field(default_factory=tuple)
 
@@ -248,6 +250,21 @@ class History:
         if not item_name:
             return 0
         return sum(1 for e in self.entries if e.item_name == item_name and (league is None or e.league == league))
+
+    def last_lowered(self, item_name: str | None, league: str | None = None) -> float | None:
+        """Return when an item (by name) was last repriced, in one league or any of them.
+
+        Args:
+            item_name (str | None): Item name, as F1 copied it.
+            league (str | None): Only look at reprices in this league; None for every league.
+
+        Returns:
+            float | None: Unix time of the latest reprice, or None if it was never lowered or the name is unknown.
+
+        """
+        if not item_name:
+            return None
+        return next((e.at for e in reversed(self.entries) if e.item_name == item_name and (league is None or e.league == league)), None)
 
     def _rewrite(self) -> None:
         """Write all entries to the file again (after dropping old ones).
@@ -349,6 +366,7 @@ class History:
         cuts = [e.cut_percent for e in (session or self.entries)]
         scope = "session" if session else ("all" if cuts else "")
         stuck = tuple((name, count, latest[name]) for name, count in names.most_common() if count >= STUCK_AFTER)
+        value_cut_session = sum(max(0.0, e.old_value - e.new_value) for e in session if e.old_value is not None and e.new_value is not None)
         return Stats(
             session=len(session),
             today=per_day[today],
@@ -358,6 +376,7 @@ class History:
             switched=sum(1 for e in session if e.switched_currency),
             per_day=tuple(per_day.values()),
             value_cut_today=value_cut_today,
+            value_cut_session=value_cut_session,
             first_at=self.entries[0].at if self.entries else None,
             stuck=stuck,
         )

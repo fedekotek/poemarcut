@@ -17,7 +17,7 @@ from pynput.keyboard import Key, KeyCode, Listener
 from poemarcut import constants, currency, settings
 from poemarcut.focus import is_poe_game_window
 from poemarcut.item import Item, parse_int_price
-from poemarcut.logic import choose_reprice
+from poemarcut.logic import FloorStop, choose_reprice
 
 # pydirectinput uses Windows-only APIs at import-time; import only on Windows
 pydirectinput: Any | None = None
@@ -479,8 +479,13 @@ def currency_name(currency_id: str | None) -> str:
     return constants.MERCHANT_CURRENCIES.get(currency_id, currency_id)
 
 
-def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: PLR0915
+def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: C901, PLR0915
     """Work out the new price for the open price dialog, paste it and, if needed, switch currency.
+
+    When the price is already at the user's price floor nothing is pasted; a warning says so.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings to price with.
 
     Returns:
         None
@@ -540,8 +545,16 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
             minimum_discount=logic_settings.minimum_discount,
             minimum_discount_currency=logic_settings.minimum_discount_currency,
             price_endings=logic_settings.price_endings,
+            price_floor=logic_settings.price_floor,
+            price_floor_currency=logic_settings.price_floor_currency,
             get_exchange_rate=_get_rate,
         )
+        if isinstance(reprice, FloorStop):
+            floor_text = f"{reprice.floor} {currency_name(reprice.currency)}"
+            message = f"{item_name or 'This item'} is at your floor ({floor_text}). Vendor it or keep the price."
+            logger.info("%s Price box was %d %s.", message, copied_price, last_cur_type)
+            _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
+            return
         if reprice is None:
             if copied_price == 1 and last_cur_type is None:
                 message = f"Can't lower a price of 1 without its currency. Press {_key_name('copyitem_key')} on the item before {_key_name('rightclick_key')}."

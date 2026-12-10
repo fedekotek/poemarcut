@@ -128,3 +128,16 @@ def test_update_rejects_invalid_values(settings_file: Path) -> None:
 
     assert mgr.settings.logic.price_endings == "exact"
     assert _read(settings_file)["logic"]["price_endings"] == "exact"
+
+
+def test_price_floor_loads_from_old_and_new_files(settings_file: Path) -> None:
+    _write(settings_file, {"logic": {"discount_percent": 15, "minimum_discount": 3}})  # written before the floor existed
+    s = settings_mod.SettingsManager().settings
+    assert (s.logic.price_floor, s.logic.price_floor_currency) == (None, "exalted")
+
+    _write(settings_file, {"logic": {"price_floor": 5, "price_floor_currency": "chaos"}})
+    s = settings_mod.SettingsManager().settings
+    assert (s.logic.price_floor, s.logic.price_floor_currency) == (5, "chaos")
+
+    _write(settings_file, {"logic": {"price_floor": 0}})  # invalid: keeps the default (off)
+    assert settings_mod.SettingsManager().settings.logic.price_floor is None

@@ -1,15 +1,27 @@
-"""The Guide page: the four presses per item, with a painted illustration of each and live progress.
+"""The Guide page: the four presses per item, acted out on an animated stage, with live progress.
 
-The page only shows things: it never sends keys to the game and runs no timers (GGG's third-party policy).
+The page only shows things: it never sends keys to the game. Its animation is a UI effect that
+runs while the page is visible; it has nothing to do with the hotkeys (GGG's third-party policy).
 """
 
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QFontMetricsF,
+    QHideEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
@@ -17,9 +29,11 @@ from PyQt6.QtGui import (
     QPaintEvent,
     QPen,
     QPolygonF,
+    QRadialGradient,
     QResizeEvent,
+    QShowEvent,
 )
-from PyQt6.QtWidgets import QBoxLayout, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
@@ -41,7 +55,6 @@ from poemarcut.ui.theme import (
 from poemarcut.ui.widgets import (
     IconStore,
     Label,
-    Panel,
     button,
     draw_chevron,
     draw_keycap,
@@ -49,18 +62,19 @@ from poemarcut.ui.widgets import (
 )
 
 STEPS = 4
-LIST_W = 212  # width of the step list beside the illustration
-NARROW_W = 600  # below this page width the step list goes under the illustration
-SCENE_W = 360.0  # the illustrations are drawn on this canvas, then scaled to fit
-SCENE_H = 226.0
+SCENE_W = 600.0  # the stage is drawn on this canvas, then scaled to fit
+SCENE_H = 300.0
+LOOP_MS = 3600  # one run of a step's animation; it holds on the last frame before repeating
 ITEM_NAME = "Hate Corona"
-GOLD = QColor("#d8b45a")  # the hovered item's frame
-SELECTION = QColor(96, 140, 255, 120)  # selected text in the price box
+ITEM_BASE = "Ancestral Tiara"
+GOLD = QColor("#d8b45a")  # rare item name and the hovered item's frame
+SELECTION = QColor(96, 140, 255, 130)  # selected text in the price box
+SHORT_LABELS = ("Hover", "Copy", "Open", "Reprice")
 
 
 @dataclass(frozen=True)
 class Example:
-    """The price shown in the illustrations: the user's own settings and prices when known.
+    """The price shown on the stage: the user's own settings and prices when known.
 
     Attributes:
         item: Item name.
@@ -88,10 +102,10 @@ class Step:
     """Texts for one step.
 
     Attributes:
-        title: Short name in the step list.
+        title: Short name in the stepper.
         sub: Line under it.
-        key: Key shown on the right of the list row ("" for none).
-        heading: Heading above the illustration.
+        key: Key shown in the stepper ("" for none).
+        heading: Heading under the stage.
         caption: What to do and what happens.
 
     """
@@ -103,44 +117,72 @@ class Step:
     caption: str
 
 
-def keycap_width(label: str) -> float:
-    """Return the width draw_keycap gives a label.
+# ----- timing helpers -----------------------------------------------------------------------------
+
+
+def phase(t: float, start: float, end: float) -> float:
+    """Return how far `t` is through [start, end], clamped to 0..1.
 
     Args:
-        label (str): Key label.
+        t (float): Animation time, 0..1.
+        start (float): Phase start.
+        end (float): Phase end.
 
     Returns:
-        float: Width in pixels.
+        float: Progress through the phase.
 
     """
-    return max(26.0, QFontMetricsF(font(11, QFont.Weight.Medium, track=0)).horizontalAdvance(label) + 14.0)
+    if end <= start:
+        return 1.0 if t >= end else 0.0
+    return max(0.0, min(1.0, (t - start) / (end - start)))
 
 
-def draw_big_key(p: QPainter, cx: float, cy: float, label: str, scale: float = 1.7, *, pressed: bool = False) -> None:  # noqa: PLR0913
-    """Draw an enlarged key cap centred at (cx, cy), with a soft ring when pressed.
+def ease(x: float) -> float:
+    """Ease out (cubic): fast start, soft landing.
 
     Args:
-        p (QPainter): Painter.
-        cx (float): Centre x.
-        cy (float): Centre y.
-        label (str): Key label.
-        scale (float): Size relative to a normal key cap.
-        pressed (bool): Draw the ring.
+        x (float): Progress, 0..1.
 
     Returns:
-        None
+        float: Eased progress.
 
     """
-    w = keycap_width(label)
-    p.save()
-    p.translate(cx, cy)
-    p.scale(scale, scale)
-    if pressed:
-        ring = QColor(LIVE)
-        ring.setAlpha(34)
-        theme.rrect(p, QRectF(-w / 2 - 4, -15, w + 8, 31), 9, None, ring)
-    draw_keycap(p, -w / 2, -11, label)
-    p.restore()
+    return 1 - (1 - x) ** 3
+
+
+def press(t: float, start: float, length: float = 0.16) -> float:
+    """Return a key press curve: 0 → 1 (down) → 0 (up) over `length`.
+
+    Args:
+        t (float): Animation time.
+        start (float): When the key goes down.
+        length (float): How long the press lasts.
+
+    Returns:
+        float: Press depth, 0..1.
+
+    """
+    x = phase(t, start, start + length)
+    return min(1.0, x * 3) if x < 0.5 else max(0.0, (1 - x) * 2)  # noqa: PLR2004
+
+
+def faded(color: QColor, alpha: float) -> QColor:
+    """Return `color` with its alpha scaled.
+
+    Args:
+        color (QColor): Colour.
+        alpha (float): 0..1 multiplier.
+
+    Returns:
+        QColor: The faded colour.
+
+    """
+    c = QColor(color)
+    c.setAlphaF(max(0.0, min(1.0, c.alphaF() * alpha)))
+    return c
+
+
+# ----- drawing helpers ----------------------------------------------------------------------------
 
 
 def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: float = 1.0) -> None:
@@ -158,264 +200,483 @@ def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: floa
 
     """
     pts = [(0, 0), (0, 15), (3.8, 11.4), (6.4, 17), (8.8, 15.9), (6.3, 10.6), (11, 10.6)]
+    shadow = QPolygonF([QPointF(x + a * size + 1, y + b * size + 1.5) for a, b in pts])
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(0, 0, 0, 90))
+    p.drawPolygon(shadow)
     poly = QPolygonF([QPointF(x + a * size, y + b * size) for a, b in pts])
     p.setPen(QPen(QColor(0, 0, 0, 230), 1.1, join=Qt.PenJoinStyle.RoundJoin))
     p.setBrush(color)
     p.drawPolygon(poly)
 
 
-def draw_mouse(p: QPainter, cx: float, cy: float) -> None:
-    """Draw a small mouse with its right button lit (right-click).
+def key3d_width(label: str) -> float:
+    """Return the width of a big key (see draw_key3d).
+
+    Args:
+        label (str): Key label.
+
+    Returns:
+        float: Width.
+
+    """
+    return max(56.0, QFontMetricsF(font(17, QFont.Weight.DemiBold, track=0)).horizontalAdvance(label) + 30)
+
+
+def draw_backdrop(p: QPainter, cx: float, cy: float, width: float, alpha: float = 1.0) -> None:
+    """Draw the dark tray that big keys sit on, so they read over the merchant tab.
 
     Args:
         p (QPainter): Painter.
-        cx (float): Centre x.
-        cy (float): Centre y.
+        cx (float): Centre x of the keys.
+        cy (float): Centre y of the keys.
+        width (float): Width of what sits on it.
+        alpha (float): Opacity.
 
     Returns:
         None
 
     """
-    body = QRectF(cx - 15, cy - 22, 30, 44)
+    r = QRectF(cx - width / 2 - 14, cy - 24 - 13, width + 28, 48 + 9 + 26)
+    p.save()
+    p.setOpacity(alpha)
+    theme.rrect(p, r.translated(0, 4), 16, QColor(0, 0, 0, 110))
+    theme.rrect(p, r, 16, QColor(10, 10, 12, 236), QColor(255, 255, 255, 22))
+    p.restore()
+
+
+def draw_key3d(p: QPainter, cx: float, cy: float, label: str, depth: float, *, alpha: float = 1.0) -> None:  # noqa: PLR0913
+    """Draw a big keyboard key centred at (cx, cy) that sinks and glows as it is pressed.
+
+    Args:
+        p (QPainter): Painter.
+        cx (float): Centre x.
+        cy (float): Centre y.
+        label (str): Key label, e.g. "F1".
+        depth (float): Press depth, 0 (up) .. 1 (down).
+        alpha (float): Opacity.
+
+    Returns:
+        None
+
+    """
+    f = font(17, QFont.Weight.DemiBold, track=0)
+    w = key3d_width(label)
+    h = 48.0
+    p.save()
+    p.setOpacity(alpha)
+    base = QRectF(cx - w / 2, cy - h / 2, w, h)
+    glow = QRadialGradient(QPointF(cx, cy + 4), w * 0.95)
+    glow.setColorAt(0, faded(LIVE, 0.28 * depth))
+    glow.setColorAt(1, faded(LIVE, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(glow))
+    p.drawEllipse(QPointF(cx, cy + 4), w * 0.95, w * 0.7)
+    theme.rrect(p, base.translated(0, 9), 11, QColor(0, 0, 0, 120))  # shadow on the "desk"
+    theme.rrect(p, base.translated(0, 5), 11, QColor("#0a0a0b"), QColor(255, 255, 255, 14))  # key wall
+    top = base.translated(0, 4.0 * depth)
+    g = QLinearGradient(0, top.top(), 0, top.bottom())
+    g.setColorAt(0, QColor("#2c2c31"))
+    g.setColorAt(1, QColor("#1b1b1f"))
+    edge = QColor(LIVE) if depth > 0.05 else QColor(255, 255, 255, 34)  # noqa: PLR2004
+    if depth > 0.05:  # noqa: PLR2004
+        edge.setAlphaF(0.25 + 0.55 * depth)
+    theme.rrect(p, top, 11, QBrush(g), edge)
+    hline(p, top.left() + 10, top.right() - 10, top.top() + 1.5, QColor(255, 255, 255, 30))
+    theme.text(p, cx, top.center().y() + 6, label, f, INK, "c")
+    p.restore()
+
+
+def draw_mouse(p: QPainter, cx: float, cy: float, lit: float) -> None:
+    """Draw a small mouse whose right button lights up (right-click).
+
+    Args:
+        p (QPainter): Painter.
+        cx (float): Centre x.
+        cy (float): Centre y.
+        lit (float): Right button glow, 0..1.
+
+    Returns:
+        None
+
+    """
+    body = QRectF(cx - 13, cy - 19, 26, 38)
     path = QPainterPath()
-    path.addRoundedRect(body, 15, 15)
+    path.addRoundedRect(body, 13, 13)
     right = QPainterPath()
-    right.addRect(QRectF(cx, cy - 22, 15, 18))
-    lit = QColor(LIVE)
-    lit.setAlpha(70)
+    right.addRect(QRectF(cx, cy - 19, 13, 15))
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#1a1a1d"))
     p.drawPath(path)
-    p.setBrush(lit)
+    p.setBrush(faded(LIVE, 0.15 + 0.55 * lit))
     p.drawPath(path.intersected(right))
-    p.setPen(QPen(QColor(255, 255, 255, 60), 1.2))
+    p.setPen(QPen(QColor(255, 255, 255, 60), 1.1))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(path)
-    p.drawLine(QPointF(cx - 15, cy - 4), QPointF(cx + 15, cy - 4))
-    p.drawLine(QPointF(cx, cy - 22), QPointF(cx, cy - 4))
+    p.drawLine(QPointF(cx - 13, cy - 4), QPointF(cx + 13, cy - 4))
+    p.drawLine(QPointF(cx, cy - 19), QPointF(cx, cy - 4))
 
 
-def draw_arrow_down(p: QPainter, cx: float, y1: float, y2: float) -> None:
-    """Draw a thin downward arrow.
-
-    Args:
-        p (QPainter): Painter.
-        cx (float): x.
-        y1 (float): Top.
-        y2 (float): Tip.
-
-    Returns:
-        None
-
-    """
-    p.setPen(QPen(INK3, 1.2, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
-    p.drawLine(QPointF(cx, y1), QPointF(cx, y2))
-    p.drawPolyline([QPointF(cx - 3.5, y2 - 4), QPointF(cx, y2), QPointF(cx + 3.5, y2 - 4)])
-
-
-# Items in the painted shop: column, row, width, height (in cells) and a tint.
-SHOP_ITEMS = (
-    (0, 0, 2, 3, QColor("#6c8cff")),
-    (2, 0, 1, 1, QColor("#9a9aa0")),
-    (3, 0, 1, 2, QColor("#9a9aa0")),
-    (4, 0, 2, 2, QColor("#6c8cff")),
-    (0, 3, 1, 1, QColor("#9a9aa0")),
-    (0, 4, 2, 2, QColor("#d8b45a")),
-    (4, 2, 2, 3, QColor("#9a9aa0")),
-    (2, 4, 1, 2, QColor("#6c8cff")),
-    (3, 5, 1, 1, QColor("#9a9aa0")),
-    (5, 5, 1, 1, QColor("#6c8cff")),
-)
-HOVERED = (2, 2, 2, 2)  # the item the guide points at
-
-
-def draw_shop(p: QPainter, x: float, y: float, *, dim: bool = False) -> QPointF:
-    """Draw a stylized merchant tab with one hovered item and the pointer over it.
+def draw_mark(p: QPainter, x: float, y: float, s: float) -> None:
+    """Draw PoEMarcut's mark (three descending steps on a light tile).
 
     Args:
         p (QPainter): Painter.
         x (float): Left.
         y (float): Top.
-        dim (bool): Fade it (the action is elsewhere).
+        s (float): Size.
 
     Returns:
-        QPointF: Centre of the hovered item.
+        None
 
     """
-    cell = 24.0
-    p.save()
-    if dim:
-        p.setOpacity(0.45)
-    theme.rrect(p, QRectF(x, y, 172, 196), 9, QColor("#0d0d0f"), HAIR2)
-    theme.text(p, x + 12, y + 19, "Shop", font(11, QFont.Weight.Medium), INK2)
-    theme.text(p, x + 160, y + 19, "Merchant tab", font(10.5), INK3, "r")
-    hline(p, x, x + 172, y + 28, HAIR)
-    gx, gy = x + 14, y + 38
-    p.setPen(QPen(QColor(255, 255, 255, 9), 1))
-    for i in range(7):
-        p.drawLine(QPointF(gx + i * cell, gy), QPointF(gx + i * cell, gy + 6 * cell))
-        p.drawLine(QPointF(gx, gy + i * cell), QPointF(gx + 6 * cell, gy + i * cell))
-    for col, row, w, h, tint in SHOP_ITEMS:
-        r = QRectF(gx + col * cell, gy + row * cell, w * cell, h * cell).adjusted(2.5, 2.5, -2.5, -2.5)
-        fill, edge = QColor(tint), QColor(tint)
-        fill.setAlpha(26)
-        edge.setAlpha(70)
-        theme.rrect(p, r, 4, fill, edge)
+    g = QLinearGradient(0, y, 0, y + s)
+    g.setColorAt(0, QColor("#f4f6f8"))
+    g.setColorAt(1, QColor("#c9ccd1"))
+    theme.rrect(p, QRectF(x, y, s, s), s * 0.28, QBrush(g))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#0b0b0c"))
+    for i in range(3):
+        bw = s * 0.16
+        bh = s * (0.52 - i * 0.14)
+        bx = x + s * 0.24 + i * (bw + s * 0.06)
+        p.drawRoundedRect(QRectF(bx, y + s * 0.76 - bh, bw, bh), 1, 1)
+
+
+# The merchant tab: (column, row, width, height, kind). kind is "rare", "magic", "normal" or a currency id.
+SHOP_COLS, SHOP_ROWS, CELL = 8, 7, 26.0
+SHOP_ITEMS = (
+    (0, 0, 2, 3, "magic"),
+    (2, 0, 1, 1, "divine"),
+    (3, 0, 1, 1, "exalted"),
+    (4, 0, 2, 2, "normal"),
+    (6, 0, 2, 3, "rare"),
+    (2, 1, 1, 2, "normal"),
+    (0, 3, 1, 1, "chaos"),
+    (0, 4, 2, 2, "rare"),
+    (4, 4, 1, 3, "magic"),
+    (5, 4, 1, 1, "chaos"),
+    (6, 4, 2, 2, "normal"),
+    (2, 5, 2, 2, "magic"),
+    (5, 5, 1, 1, "vaal"),
+    (0, 6, 1, 1, "exalted"),
+)
+HOVERED = (3, 2, 2, 2)  # the item the guide points at
+TINTS = {"rare": QColor("#d8b45a"), "magic": QColor("#7d93ff"), "normal": QColor("#a7a7ad")}
+SHOP_RECT = QRectF(20, 26, 248, 252)
+TIP_RECT = QRectF(312, 34, 252, 168)  # the item's tooltip, right of the merchant tab
+
+
+def shop_grid_origin() -> QPointF:
+    """Return the top-left of the merchant tab's grid on the canvas.
+
+    Returns:
+        QPointF: Grid origin.
+
+    """
+    gw = SHOP_COLS * CELL
+    return QPointF(SHOP_RECT.x() + (SHOP_RECT.width() - gw) / 2, SHOP_RECT.y() + 48)
+
+
+def hovered_rect() -> QRectF:
+    """Return the hovered item's rectangle on the canvas.
+
+    Returns:
+        QRectF: Item rectangle.
+
+    """
+    o = shop_grid_origin()
     col, row, w, h = HOVERED
-    r = QRectF(gx + col * cell, gy + row * cell, w * cell, h * cell).adjusted(2.5, 2.5, -2.5, -2.5)
-    glow = QColor(GOLD)
-    glow.setAlpha(40)
-    theme.rrect(p, r.adjusted(-3, -3, 3, 3), 7, None, glow)
-    g = QLinearGradient(r.topLeft(), r.bottomRight())
-    top, bottom = QColor(GOLD), QColor(GOLD)
-    top.setAlpha(70)
-    bottom.setAlpha(26)
-    g.setColorAt(0, top)
-    g.setColorAt(1, bottom)
-    theme.rrect(p, r, 4, g, GOLD)
+    return QRectF(o.x() + col * CELL, o.y() + row * CELL, w * CELL, h * CELL).adjusted(2, 2, -2, -2)
+
+
+def draw_shop(p: QPainter, icons: IconStore | None, lit: float, *, dim: float = 0.0) -> None:
+    """Draw a stylized merchant tab with one item that lights up when hovered.
+
+    Args:
+        p (QPainter): Painter.
+        icons (IconStore | None): Currency icons for the currency stacks.
+        lit (float): Hover highlight on the item, 0..1.
+        dim (float): Fade the tab, 0..1 (when the action is elsewhere).
+
+    Returns:
+        None
+
+    """
+    p.save()
+    p.setOpacity(1.0 - 0.5 * dim)
+    r = SHOP_RECT
+    theme.rrect(p, r.translated(0, 4), 14, QColor(0, 0, 0, 90))
+    g = QLinearGradient(0, r.top(), 0, r.bottom())
+    g.setColorAt(0, QColor("#151518"))
+    g.setColorAt(1, QColor("#0e0e10"))
+    theme.rrect(p, r, 14, QBrush(g), HAIR2)
+    hline(p, r.left() + 12, r.right() - 12, r.top() + 0.5, QColor(255, 255, 255, 16))
+    theme.text(p, r.left() + 16, r.top() + 23, "Merchant", font(12, QFont.Weight.Medium), INK)
+    tab = QRectF(r.right() - 72, r.top() + 10, 58, 20)
+    theme.rrect(p, tab, 6, QColor(255, 255, 255, 12), HAIR)
+    theme.text(p, tab.center().x(), tab.top() + 14, "Shop 1", font(10.5, QFont.Weight.Medium), INK2, "c")
+    hline(p, r.left(), r.right(), r.top() + 38, HAIR)
+    o = shop_grid_origin()
+    p.setPen(Qt.PenStyle.NoPen)
+    for col in range(SHOP_COLS):
+        for row in range(SHOP_ROWS):
+            p.setBrush(QColor(255, 255, 255, 7))
+            p.drawRoundedRect(QRectF(o.x() + col * CELL + 1, o.y() + row * CELL + 1, CELL - 2, CELL - 2), 3, 3)
+    for col, row, w, h, kind in SHOP_ITEMS:
+        cell = QRectF(o.x() + col * CELL, o.y() + row * CELL, w * CELL, h * CELL).adjusted(2, 2, -2, -2)
+        if kind in TINTS:
+            tint = TINTS[kind]
+            ig = QLinearGradient(cell.topLeft(), cell.bottomRight())
+            ig.setColorAt(0, faded(tint, 0.20))
+            ig.setColorAt(1, faded(tint, 0.06))
+            theme.rrect(p, cell, 4, QBrush(ig), faded(tint, 0.30))
+            hline(p, cell.left() + 4, cell.right() - 4, cell.top() + 1, faded(tint, 0.35))
+        else:
+            draw_orb(p, icons, kind, cell.center().x(), cell.center().y(), CELL - 6)
+    item = hovered_rect()
+    p.setPen(Qt.PenStyle.NoPen)
+    if lit > 0:
+        glow = QRadialGradient(item.center(), item.width())
+        glow.setColorAt(0, faded(GOLD, 0.30 * lit))
+        glow.setColorAt(1, faded(GOLD, 0))
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(item.center(), item.width(), item.height())
+    ig = QLinearGradient(item.topLeft(), item.bottomRight())
+    ig.setColorAt(0, faded(GOLD, 0.22 + 0.25 * lit))
+    ig.setColorAt(1, faded(GOLD, 0.08 + 0.10 * lit))
+    theme.rrect(p, item, 4, QBrush(ig), faded(GOLD, 0.35 + 0.6 * lit))
+    draw_tiara(p, item.center() + QPointF(0, 2), faded(GOLD, 0.6 + 0.4 * lit))
     p.restore()
-    centre = r.center()
-    draw_cursor(p, centre.x() + 2, centre.y() + 1)
-    return centre
 
 
-def draw_tooltip(p: QPainter, icons: IconStore | None, x: float, y: float, ex: Example) -> None:
-    """Draw the hovered item's tooltip with its price note.
+def draw_tiara(p: QPainter, c: QPointF, color: QColor) -> None:
+    """Draw a small tiara centred on `c` (the hovered item, an Ancestral Tiara).
+
+    Args:
+        p (QPainter): Painter.
+        c (QPointF): Centre.
+        color (QColor): Stroke colour.
+
+    Returns:
+        None
+
+    """
+    x, y = c.x(), c.y()
+    path = QPainterPath()
+    path.moveTo(x - 15, y + 8)
+    path.lineTo(x - 15, y - 1)
+    path.lineTo(x - 9, y + 3)
+    path.lineTo(x - 4.5, y - 9)
+    path.lineTo(x, y + 1)
+    path.lineTo(x + 4.5, y - 9)
+    path.lineTo(x + 9, y + 3)
+    path.lineTo(x + 15, y - 1)
+    path.lineTo(x + 15, y + 8)
+    path.closeSubpath()
+    p.setPen(QPen(color, 1.4, join=Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(faded(color, 0.18))
+    p.drawPath(path)
+    p.drawLine(QPointF(x - 15, y + 4), QPointF(x + 15, y + 4))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#ff6b6b"))
+    p.drawEllipse(QPointF(x, y - 13), 2.2, 2.2)
+    p.setBrush(QColor("#7d93ff"))
+    for dx in (-4.5, 4.5):
+        p.drawEllipse(QPointF(x + dx, y - 12.5), 1.6, 1.6)
+
+
+def cursor_point(t_in: float) -> QPointF:
+    """Return the pointer tip as it glides onto the hovered item.
+
+    Args:
+        t_in (float): Glide progress, 0 (start) .. 1 (on the item).
+
+    Returns:
+        QPointF: Pointer tip.
+
+    """
+    end = hovered_rect().center() + QPointF(2, 2)
+    start = QPointF(SHOP_RECT.left() + 46, SHOP_RECT.bottom() - 18)
+    e = ease(t_in)
+    return QPointF(start.x() + (end.x() - start.x()) * e, start.y() + (end.y() - start.y()) * e)
+
+
+def draw_tooltip(p: QPainter, icons: IconStore | None, r: QRectF, ex: Example, note_lit: float) -> QRectF:
+    """Draw the hovered item's tooltip, with its price note.
 
     Args:
         p (QPainter): Painter.
         icons (IconStore | None): Currency icons.
-        x (float): Left.
-        y (float): Top.
+        r (QRectF): Tooltip rectangle (its height is fixed by the content).
         ex (Example): Item and price.
+        note_lit (float): Highlight on the price note, 0..1.
 
     Returns:
-        None
+        QRectF: The price note's rectangle.
 
     """
-    w = 164.0
-    theme.rrect(p, QRectF(x, y + 2, w, 132), 10, QColor(0, 0, 0, 110))
-    theme.rrect(p, QRectF(x, y, w, 132), 10, QColor("#141417"), HAIR2)
-    theme.text(p, x + 12, y + 22, ex.item, font(12.5, QFont.Weight.Medium), GOLD)
-    theme.text(p, x + 12, y + 37, "Rare helmet", font(11), INK3)
-    hline(p, x + 1, x + w - 1, y + 46, HAIR)
-    theme.text(p, x + 12, y + 63, "+62 to maximum Life", font(11), INK2)
-    theme.text(p, x + 12, y + 79, "+28% to Fire Resistance", font(11), INK2)
-    hline(p, x + 1, x + w - 1, y + 90, HAIR)
-    band = QColor(GOLD)
-    band.setAlpha(22)
-    theme.rrect(p, QRectF(x + 6, y + 97, w - 12, 28), 6, band)
-    draw_orb(p, icons, ex.currency, x + 21, y + 111, 18)
-    adv = theme.text(p, x + 35, y + 115, "~price", font(11), INK3)
-    f_price = font(11.5, QFont.Weight.Medium)
+    x, y, w = r.x(), r.y(), r.width()
+    theme.rrect(p, QRectF(x, y + 5, w, 168), 12, QColor(0, 0, 0, 120))
+    theme.rrect(p, QRectF(x, y, w, 168), 12, QColor("#131316"), HAIR2)
+    head = QRectF(x + 1, y + 1, w - 2, 48)
+    hg = QLinearGradient(0, head.top(), 0, head.bottom())
+    hg.setColorAt(0, faded(GOLD, 0.16))
+    hg.setColorAt(1, faded(GOLD, 0.02))
+    path = QPainterPath()
+    path.addRoundedRect(head, 11, 11)
+    clip = QPainterPath()
+    clip.addRect(QRectF(head.x(), head.y(), head.width(), head.height()))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(hg))
+    p.drawPath(path.intersected(clip))
+    theme.text(p, x + w / 2, y + 22, ex.item, font(13, QFont.Weight.DemiBold), GOLD, "c")
+    theme.text(p, x + w / 2, y + 39, ITEM_BASE, font(11.5), INK2, "c")
+    hline(p, x + 14, x + w - 14, y + 50, HAIR2)
+    for i, line in enumerate(("+62 to maximum Life", "+28% to Fire Resistance", "+14% to Cold Resistance")):
+        theme.text(p, x + w / 2, y + 70 + i * 17, line, font(11.5), QColor("#8fa0ff"), "c")
+    hline(p, x + 14, x + w - 14, y + 118, HAIR2)
+    note = QRectF(x + 10, y + 127, w - 20, 32)
+    theme.rrect(p, note, 8, faded(GOLD, 0.08 + 0.14 * note_lit), faded(GOLD, 0.12 + 0.6 * note_lit))
+    f_l, f_p = font(11.5), font(12, QFont.Weight.DemiBold)
+    label = "Note: ~price"
     price = f"{ex.price} {currency_name(ex.currency)}"
-    if QFontMetricsF(f_price).horizontalAdvance(price) > w - 12 - 39 - adv - 4:
+    lw = QFontMetricsF(f_l).horizontalAdvance(label)
+    pw = QFontMetricsF(f_p).horizontalAdvance(price)
+    if lw + pw + 30 > note.width() - 16:
         price = f"{ex.price} {short_name(ex.currency)}"
-    theme.text(p, x + 39 + adv, y + 115, price, f_price, INK)
+        pw = QFontMetricsF(f_p).horizontalAdvance(price)
+    left = note.center().x() - (lw + 8 + 20 + pw) / 2
+    theme.text(p, left, note.center().y() + 4.5, label, f_l, INK2)
+    draw_orb(p, icons, ex.currency, left + lw + 8 + 9, note.center().y(), 18)
+    theme.text(p, left + lw + 8 + 22, note.center().y() + 4.5, price, f_p, INK)
+    return note
 
 
-def draw_chip(p: QPainter, icons: IconStore | None, cx: float, cy: float, label: str, amount: tuple[int, str]) -> float:  # noqa: PLR0913, PLR0917
-    """Draw a green pill centred at (cx, cy): a dot, a label, a currency icon and an amount.
+def draw_popup(p: QPainter, icons: IconStore | None, cx: float, cy: float, parts: list[tuple[str, str | None, bool]], alpha: float) -> None:  # noqa: PLR0913, PLR0917
+    """Draw PoEMarcut's pop-up (as shown near the cursor in game): the mark, then texts and icons.
 
     Args:
         p (QPainter): Painter.
         icons (IconStore | None): Currency icons.
         cx (float): Centre x.
         cy (float): Centre y.
-        label (str): e.g. "Copied".
-        amount (tuple[int, str]): Price and currency id.
+        parts (list[tuple[str, str | None, bool]]): (text, currency icon or None, strong) pieces; "→" draws an arrow.
+        alpha (float): Opacity.
 
     Returns:
-        float: The pill's width.
+        None
 
     """
-    f_label, f_amount = font(11.5), font(11.5, QFont.Weight.Medium)
-    text = f"{amount[0]} {short_name(amount[1])}"
-    w = 14 + 6 + 7 + QFontMetricsF(f_label).horizontalAdvance(label) + 10 + 16 + 5 + QFontMetricsF(f_amount).horizontalAdvance(text) + 14
-    left = cx - w / 2
-    fill, edge = QColor(LIVE), QColor(LIVE)
-    fill.setAlpha(22)
-    edge.setAlpha(80)
-    theme.rrect(p, QRectF(left, cy - 15, w, 30), 15, fill, edge)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(LIVE)
-    p.drawEllipse(QPointF(left + 17, cy), 3, 3)
-    x = left + 27
-    x += theme.text(p, x, cy + 4, label, f_label, INK2) + 10
-    draw_orb(p, icons, amount[1], x + 8, cy, 17)
-    theme.text(p, x + 21, cy + 4, text, f_amount, INK)
-    return w
+    if alpha <= 0:
+        return
+    f, fb = font(12.5, tnum=True), font(12.5, QFont.Weight.Medium, tnum=True)
+    widths = []
+    for text, icon, strong in parts:
+        tw = 18.0 if text == "→" else QFontMetricsF(fb if strong else f).horizontalAdvance(text)
+        widths.append(tw + (21 if icon else 0))
+    w = 16 + 20 + 10 + sum(widths) + 9 * (len(parts) - 1) + 16
+    r = QRectF(cx - w / 2, cy - 19, w, 38)
+    p.save()
+    p.setOpacity(alpha)
+    theme.rrect(p, r.translated(0, 4), 12, QColor(0, 0, 0, 120))
+    theme.rrect(p, r, 12, QColor(19, 19, 22, 250), QColor(255, 255, 255, 30))
+    draw_mark(p, r.left() + 14, cy - 10, 20)
+    x = r.left() + 14 + 20 + 10
+    for (text, icon, strong), width in zip(parts, widths, strict=True):
+        tw = width
+        if icon:
+            draw_orb(p, icons, icon, x + 8, cy, 17)
+            x += 21
+            tw -= 21
+        if text == "→":
+            p.setPen(QPen(QColor(255, 255, 255, 90), 1.3, cap=Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x + 2, cy), QPointF(x + 15, cy))
+            p.drawLine(QPointF(x + 11, cy - 3.5), QPointF(x + 15, cy))
+            p.drawLine(QPointF(x + 11, cy + 3.5), QPointF(x + 15, cy))
+        else:
+            color = INK if strong else INK2
+            if text.startswith(MINUS):
+                color = LIVE
+            theme.text(p, x, cy + 4.5, text, fb if strong else f, color)
+        x += tw + 9
+    p.restore()
 
 
 def draw_dialog(  # noqa: PLR0913
     p: QPainter,
     icons: IconStore | None,
     r: QRectF,
-    amount: tuple[int, str],
+    amount: tuple[str, str],
     *,
-    selected: bool,
-    changed: bool = False,
-    confirm_lit: bool = False,
+    selected: float = 0.0,
+    changed: float = 0.0,
+    confirm: float = 0.0,
+    menu: float = 0.0,
 ) -> None:
-    """Draw a simple price dialog: a number box, a currency box and a confirm button.
+    """Draw the price dialog: a number box, a currency box and a confirm button.
 
     Args:
         p (QPainter): Painter.
         icons (IconStore | None): Currency icons.
         r (QRectF): Dialog rectangle.
-        amount (tuple[int, str]): Price and currency id shown.
-        selected (bool): The number is selected (as when the dialog opens).
-        changed (bool): Tint the boxes green (just set by the reprice key).
-        confirm_lit (bool): Light the confirm button (pressed).
+        amount (tuple[str, str]): Number text and currency id shown.
+        selected (float): The number is selected (as when the dialog opens), 0..1.
+        changed (float): Tint the boxes green (just set by the reprice key), 0..1.
+        confirm (float): Light the confirm button (pressed), 0..1.
+        menu (float): Flash the currency box (the dropdown changing), 0..1.
 
     Returns:
         None
 
     """
     x, y, w = r.x(), r.y(), r.width()
-    theme.rrect(p, r.translated(0, 3), 11, QColor(0, 0, 0, 120))
-    theme.rrect(p, r, 11, QColor("#141417"), HAIR2)
-    theme.text(p, x + 14, y + 23, "Set price", font(12, QFont.Weight.Medium), INK)
-    hline(p, x + 1, x + w - 1, y + 35, HAIR)
-    edge = QColor(LIVE) if changed else HAIR2
-    if changed:
-        edge.setAlpha(150)
-    theme.text(p, x + 14, y + 54, "Price", font(10.5), INK3)
-    theme.text(p, x + 78, y + 54, "Currency", font(10.5), INK3)
-    box = QRectF(x + 14, y + 61, 56, 30)
-    theme.rrect(p, box, 6, FIELD, edge)
-    f_num = font(13.5, QFont.Weight.Medium, tnum=True)
-    num = str(amount[0])
-    adv = QFontMetricsF(f_num).horizontalAdvance(num)
-    if selected:
-        theme.rrect(p, QRectF(box.x() + 9, box.y() + 7, adv + 4, 16), 2, SELECTION)
-    theme.text(p, box.x() + 11, box.y() + 20, num, f_num, INK)
-    combo = QRectF(x + 78, y + 61, w - 92, 30)
-    theme.rrect(p, combo, 6, FIELD, edge)
-    draw_orb(p, icons, amount[1], combo.x() + 17, combo.center().y(), 18)
+    theme.rrect(p, r.translated(0, 6), 14, QColor(0, 0, 0, 130))
+    theme.rrect(p, r, 14, QColor("#141417"), HAIR2)
+    hline(p, x + 12, x + w - 12, y + 0.5, QColor(255, 255, 255, 18))
+    theme.text(p, x + 18, y + 27, "Set price", font(13, QFont.Weight.DemiBold), INK)
+    hline(p, x + 1, x + w - 1, y + 42, HAIR)
+    edge = QColor(HAIR2)
+    if changed > 0:
+        edge = faded(LIVE, 0.25 + 0.55 * changed)
+    theme.text(p, x + 18, y + 64, "Price", font(11), INK3)
+    theme.text(p, x + 100, y + 64, "Currency", font(11), INK3)
+    box = QRectF(x + 18, y + 72, 70, 36)
+    theme.rrect(p, box, 8, FIELD, edge)
+    f_num = font(15, QFont.Weight.DemiBold, tnum=True)
+    num = amount[0]
+    adv = QFontMetricsF(f_num).horizontalAdvance(num) if num else 0
+    if selected > 0 and num:
+        theme.rrect(p, QRectF(box.x() + 10, box.y() + 8, adv + 6, 20), 3, faded(SELECTION, selected))
+    theme.text(p, box.x() + 13, box.y() + 24, num, f_num, INK)
+    combo = QRectF(x + 100, y + 72, w - 118, 36)
+    theme.rrect(p, combo, 8, faded(LIVE, 0.10 * menu) if menu > 0 else FIELD, edge)
+    draw_orb(p, icons, amount[1], combo.x() + 19, combo.center().y(), 20)
     name = currency_name(amount[1])
-    f_name = font(11.5)
-    room = combo.width() - 34 - 22
-    if QFontMetricsF(f_name).horizontalAdvance(name) > room:
+    f_name = font(12.5)
+    if QFontMetricsF(f_name).horizontalAdvance(name) > combo.width() - 36 - 24:
         name = short_name(amount[1])
-    theme.text(p, combo.x() + 31, combo.center().y() + 4, name, f_name, INK)
-    draw_chevron(p, combo.right() - 13, combo.center().y(), INK3, 3)
-    btn = QRectF(x + w - 14 - 76, y + 106, 76, 26)
-    if confirm_lit:
-        theme.rrect(p, btn, 7, INK)
-        theme.text(p, btn.center().x(), btn.y() + 17, "Confirm", font(11.5, QFont.Weight.Medium), QColor("#111"), "c")
+    theme.text(p, combo.x() + 35, combo.center().y() + 4.5, name, f_name, INK)
+    draw_chevron(p, combo.right() - 14, combo.center().y(), INK3, 3.5)
+    btn = QRectF(x + w - 18 - 92, y + 124, 92, 32)
+    if confirm > 0:
+        theme.rrect(p, btn, 8, faded(INK, 0.15 + 0.85 * confirm), faded(INK, confirm))
+        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK if confirm < 0.5 else QColor("#111"), "c")  # noqa: PLR2004
     else:
-        theme.rrect(p, btn, 7, QColor(255, 255, 255, 10), HAIR2)
-        theme.text(p, btn.center().x(), btn.y() + 17, "Confirm", font(11.5, QFont.Weight.Medium), INK2, "c")
+        theme.rrect(p, btn, 8, QColor(255, 255, 255, 10), HAIR2)
+        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK2, "c")
 
 
-class GuideScene(QWidget):
-    """The illustration of the current step, drawn on a fixed canvas and scaled to fit."""
+# ----- widgets --------------------------------------------------------------------------------------
 
-    PAD = 14
+
+class GuideStage(QWidget):
+    """The stage: the merchant tab, the key being pressed and what it does, acted out on a loop."""
+
+    PAD = 18
 
     def __init__(self, page: "GuidePage") -> None:
-        """Create the scene.
+        """Create the stage.
 
         Args:
             page (GuidePage): The guide (current step, keys and example).
@@ -426,31 +687,13 @@ class GuideScene(QWidget):
         """
         super().__init__()
         self.page = page
-        self.max_scale = 1.3  # lower when stacked, so Back/Next stay in view
-        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-
-    def hasHeightForWidth(self) -> bool:  # noqa: N802
-        """Say the height follows the width (the canvas keeps its shape).
-
-        Returns:
-            bool: True.
-
-        """
-        return True
-
-    def heightForWidth(self, width: int) -> int:  # noqa: N802
-        """Return the height that shows the canvas at this width.
-
-        Args:
-            width (int): Width.
-
-        Returns:
-            int: Height.
-
-        """
-        return int(SCENE_H * min((width - 2 * self.PAD) / SCENE_W, self.max_scale) + 2 * self.PAD)
+        self.t = 1.0  # animation time; the last frame until the animation runs
+        self.setMinimumHeight(230)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=LOOP_MS)
+        self.anim.setEasingCurve(QEasingCurve.Type.Linear)
+        self.anim.setLoopCount(-1)
+        self.anim.valueChanged.connect(self._tick)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         """Return the preferred size.
@@ -459,10 +702,79 @@ class GuideScene(QWidget):
             QSize: Size.
 
         """
-        return QSize(400, self.heightForWidth(400))
+        return QSize(600, 330)
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:  # noqa: N802
+        """Grow no taller than the scene needs at this width, so spare height goes under the page.
+
+        Args:
+            event (QResizeEvent | None): Resize event.
+
+        Returns:
+            None
+
+        """
+        super().resizeEvent(event)
+        scale = min((self.width() - 2 * self.PAD) / SCENE_W, 1.6)
+        self.setMaximumHeight(max(self.minimumHeight(), int(SCENE_H * scale + 30 + self.PAD + 12)))
+
+    def _tick(self, value: object) -> None:
+        """Advance the animation.
+
+        Args:
+            value (object): Time, 0..1 (the last ~20% holds the final frame).
+
+        Returns:
+            None
+
+        """
+        self.t = min(1.0, float(value) / 0.8)  # type: ignore[arg-type]
+        self.update()
+
+    def restart(self) -> None:
+        """Play the current step from the start (only while the page is visible).
+
+        Returns:
+            None
+
+        """
+        if self.isVisible():
+            self.anim.stop()
+            self.anim.start()
+        else:
+            self.t = 1.0
+            self.update()
+
+    def showEvent(self, event: QShowEvent | None) -> None:  # noqa: N802
+        """Start the animation.
+
+        Args:
+            event (QShowEvent | None): Show event.
+
+        Returns:
+            None
+
+        """
+        super().showEvent(event)
+        if self.anim.state() != QAbstractAnimation.State.Running:
+            self.anim.start()
+
+    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
+        """Stop the animation while hidden.
+
+        Args:
+            event (QHideEvent | None): Hide event.
+
+        Returns:
+            None
+
+        """
+        super().hideEvent(event)
+        self.anim.stop()
+        self.t = 1.0
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
-        """Paint the current step's illustration.
+        """Paint the stage.
 
         Args:
             _event (QPaintEvent | None): Paint event.
@@ -474,107 +786,277 @@ class GuideScene(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        stage = QRectF(self.rect())
-        theme.rrect(p, stage, 10, QColor("#0c0c0e"), HAIR)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        stage = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bg = QLinearGradient(0, 0, 0, stage.height())
+        bg.setColorAt(0, QColor("#111113"))
+        bg.setColorAt(1, QColor("#0b0b0c"))
+        theme.rrect(p, stage, 14, QBrush(bg), HAIR)
+        spot = QRadialGradient(QPointF(stage.width() * 0.5, stage.height() * 0.42), stage.width() * 0.55)
+        spot.setColorAt(0, QColor(255, 255, 255, 12))
+        spot.setColorAt(1, QColor(255, 255, 255, 0))
+        clip = QPainterPath()
+        clip.addRoundedRect(stage, 14, 14)
+        p.setClipPath(clip)
+        p.fillRect(stage, QBrush(spot))
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 9))
-        step = 16
+        p.setBrush(QColor(255, 255, 255, 8))
+        step = 18
         for gx in range(step, int(stage.width()), step):  # faint dot grid
             for gy in range(step, int(stage.height()), step):
                 p.drawEllipse(QPointF(gx, gy), 0.7, 0.7)
+        p.setClipping(False)
+        self._paint_live_pill(p)
         pad = self.PAD
-        s = min((self.width() - 2 * pad) / SCENE_W, (self.height() - 2 * pad) / SCENE_H, self.max_scale)
-        p.translate((self.width() - SCENE_W * s) / 2, (self.height() - SCENE_H * s) / 2)
+        top = 30.0  # room for the pill
+        s = min((self.width() - 2 * pad) / SCENE_W, (self.height() - pad - top) / SCENE_H, 1.6)
+        p.translate((self.width() - SCENE_W * s) / 2, top + (self.height() - top - pad - SCENE_H * s) / 2)
         p.scale(s, s)
-        self.paint_step(p, self.page.current)
+        self.paint_step(p, self.page.current, self.t)
         p.end()
 
-    def paint_step(self, p: QPainter, step: int) -> None:
-        """Paint one step on the canvas.
+    def _paint_live_pill(self, p: QPainter) -> None:
+        """Paint the corner note: try it in game (hotkeys on) or hotkeys paused.
 
         Args:
-            p (QPainter): Painter, scaled to the canvas.
-            step (int): Step index (0-3).
+            p (QPainter): Painter (widget coordinates).
 
         Returns:
             None
 
         """
         page = self.page
-        ex = page.example()
-        icons = page.c.icons
-        old = (ex.price, ex.currency)
-        new = (ex.new_price, ex.new_currency)
-        if step == 0:
-            draw_shop(p, 4, 15)
-            draw_tooltip(p, icons, 192, 40, ex)
-        elif step == 1:
-            draw_shop(p, 4, 15, dim=True)
-            cx = 272.0
-            draw_big_key(p, cx, 62, page.key_or("copyitem_key", "Copy"), pressed=True)
-            draw_arrow_down(p, cx, 96, 116)
-            draw_chip(p, icons, cx, 140, "Copied", old)
-            theme.text(p, cx, 178, f"from {ex.item}", font(11), INK2, "c")
-            theme.text(p, cx, 196, "Nothing changes in the game", font(11), INK3, "c")
-        elif step == 2:  # noqa: PLR2004
-            cx = 72.0
-            draw_big_key(p, cx, 62, page.key_or("rightclick_key", "Open"), pressed=True)
-            theme.text(p, cx, 112, "or right-click", font(11), INK3, "c")
-            draw_mouse(p, cx, 154)
-            draw_dialog(p, icons, QRectF(148, 44, 208, 142), old, selected=True)
+        if all(i in page.done for i in range(STEPS)):
+            color, text = LIVE, "Done in game"
+        elif page.c.hotkeys_enabled:
+            color, text = LIVE, "Live: try it in game"
         else:
-            cx = 72.0
-            draw_big_key(p, cx, 62, page.key_or("calcprice_key", "Reprice"), pressed=True)
-            if page.confirms():
-                theme.text(p, cx, 112, "sets the price", font(11), INK3, "c")
-                theme.text(p, cx, 128, "and confirms", font(11), INK3, "c")
-            else:
-                theme.text(p, cx, 112, "then", font(11), INK3, "c")
-                draw_big_key(p, cx, 140, page.key_or("enter_key", "Confirm"), 1.25)
-                theme.text(p, cx, 176, "to confirm", font(11), INK3, "c")
-            draw_dialog(p, icons, QRectF(148, 26, 208, 142), new, selected=False, changed=True, confirm_lit=True)
-            self._paint_result(p, 252, 194, ex)
+            color, text = AMBER, "Hotkeys paused"
+        f = font(11.5, QFont.Weight.Medium)
+        w = QFontMetricsF(f).horizontalAdvance(text) + 30
+        r = QRectF(14, 14, w, 24)
+        theme.rrect(p, r, 12, faded(color, 0.10), faded(color, 0.30))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(r.left() + 12, r.center().y()), 3, 3)
+        theme.text(p, r.left() + 21, r.center().y() + 4, text, f, color)
 
-    def _paint_result(self, p: QPainter, cx: float, cy: float, ex: Example) -> None:
-        """Paint "1 Chaos -> 94 Exalted  -10%" centred at (cx, cy).
+    def paint_step(self, p: QPainter, step: int, t: float) -> None:
+        """Paint one step on the canvas at animation time `t`.
 
         Args:
-            p (QPainter): Painter.
-            cx (float): Centre x.
-            cy (float): Centre y.
-            ex (Example): The reprice.
+            p (QPainter): Painter, scaled to the canvas.
+            step (int): Step index (0-3).
+            t (float): Animation time, 0..1 (1 is the finished frame).
 
         Returns:
             None
 
         """
+        ex = self.page.example()
         icons = self.page.c.icons
-        f, fb = font(11.5), font(11.5, QFont.Weight.Medium)
-        old = f"{ex.price} {short_name(ex.currency)}"
-        new = f"{ex.new_price} {short_name(ex.new_currency)}"
-        cut = f"{MINUS}{ex.cut:.0f}%"
-        fm, fmb = QFontMetricsF(f), QFontMetricsF(fb)
-        f_tag = font(10.5, QFont.Weight.Medium, track=0)
-        tag_w = QFontMetricsF(f_tag).horizontalAdvance(cut) + 12
-        w = 20 + fm.horizontalAdvance(old) + 24 + 20 + fmb.horizontalAdvance(new) + 10 + tag_w
-        x = cx - w / 2
-        draw_orb(p, icons, ex.currency, x + 8, cy, 17)
-        x += 20 + theme.text(p, x + 20, cy + 4, old, f, INK2)
-        theme.text(p, x + 12, cy + 4, "→", f, INK3, "c")
-        x += 24
-        draw_orb(p, icons, ex.new_currency, x + 8, cy, 17)
-        x += 20 + theme.text(p, x + 20, cy + 4, new, fb, INK)
-        theme.tag(p, x + 10, cy, cut, LIVE)
+        if step == 0:
+            self._paint_hover(p, icons, ex, t)
+            return
+        draw_shop(p, icons, 1.0, dim=0.35)
+        pt = cursor_point(1.0)
+        key_pos = QPointF(hovered_rect().center().x(), pt.y() + 70)
+        if step == 1:
+            self._paint_copy(p, icons, ex, key_pos, t)
+        elif step == 2:  # noqa: PLR2004
+            self._paint_open(p, icons, ex, key_pos, t)
+        else:
+            self._paint_reprice(p, icons, ex, key_pos, t)
+        draw_cursor(p, pt.x(), pt.y())
+
+    def _paint_hover(self, p: QPainter, icons: IconStore | None, ex: Example, t: float) -> None:
+        """Paint the hover step: the pointer glides onto the item and its tooltip opens.
+
+        Args:
+            p (QPainter): Painter, scaled to the canvas.
+            icons (IconStore | None): Currency icons.
+            ex (Example): The item and price.
+            t (float): Animation time.
+
+        Returns:
+            None
+
+        """
+        draw_shop(p, icons, ease(phase(t, 0.28, 0.42)))
+        show = ease(phase(t, 0.38, 0.56))
+        if show > 0:
+            p.save()
+            p.setOpacity(show)
+            p.translate(12 * (1 - show), 0)
+            note = draw_tooltip(p, icons, TIP_RECT, ex, ease(phase(t, 0.62, 0.8)))
+            p.restore()
+            callout = ease(phase(t, 0.72, 0.9))
+            if callout > 0:
+                self._paint_callout(p, note, "The price PoEMarcut lowers", callout)
+        pt = cursor_point(phase(t, 0.0, 0.32))
+        draw_cursor(p, pt.x(), pt.y())
+
+    def _paint_copy(self, p: QPainter, icons: IconStore | None, ex: Example, key_pos: QPointF, t: float) -> None:
+        """Paint the copy step: the key, then the "Copied" pop-up rising from the price note.
+
+        Args:
+            p (QPainter): Painter, scaled to the canvas.
+            icons (IconStore | None): Currency icons.
+            ex (Example): The item and price.
+            key_pos (QPointF): Where the key is drawn.
+            t (float): Animation time.
+
+        Returns:
+            None
+
+        """
+        tip = TIP_RECT
+        draw_tooltip(p, icons, tip, ex, 1.0 - 0.6 * ease(phase(t, 0.3, 0.6)))
+        label = self.page.key_or("copyitem_key", "Copy")
+        draw_backdrop(p, key_pos.x(), key_pos.y(), key3d_width(label))
+        draw_key3d(p, key_pos.x(), key_pos.y(), label, press(t, 0.12))
+        fly = ease(phase(t, 0.3, 0.62))
+        if fly > 0:
+            start = QPointF(tip.center().x(), tip.top() + 143)
+            cy = start.y() + (246 - start.y()) * fly
+            parts: list[tuple[str, str | None, bool]] = [("Copied", None, False), (f"{ex.price} {short_name(ex.currency)}", ex.currency, True)]
+            draw_popup(p, icons, start.x(), cy, parts, min(1.0, fly * 1.6))
+        sub = ease(phase(t, 0.64, 0.82))
+        if sub > 0:
+            theme.text(p, tip.center().x(), 284, "Nothing changes in the game", font(11.5), faded(INK3, sub), "c")
+
+    def _paint_open(self, p: QPainter, icons: IconStore | None, ex: Example, key_pos: QPointF, t: float) -> None:
+        """Paint the open step: the key or a right-click, then the price dialog growing out of the item.
+
+        Args:
+            p (QPainter): Painter, scaled to the canvas.
+            icons (IconStore | None): Currency icons.
+            ex (Example): The item and price.
+            key_pos (QPointF): Where the key is drawn.
+            t (float): Animation time.
+
+        Returns:
+            None
+
+        """
+        depth = press(t, 0.1)
+        label = self.page.key_or("rightclick_key", "Open")
+        kw = key3d_width(label)
+        total = kw + 12 + 14 + 12 + 26
+        left = key_pos.x() - total / 2
+        draw_backdrop(p, key_pos.x(), key_pos.y(), total)
+        draw_key3d(p, left + kw / 2, key_pos.y(), label, depth)
+        theme.text(p, left + kw + 12 + 7, key_pos.y() + 6, "or", font(12), INK3, "c")
+        draw_mouse(p, left + total - 13, key_pos.y() + 2, depth)
+        grow = ease(phase(t, 0.24, 0.5))
+        if grow <= 0:
+            return
+        final = QRectF(318, 58, 262, 170)
+        item = hovered_rect()
+        r = QRectF(
+            item.x() + (final.x() - item.x()) * grow,
+            item.y() + (final.y() - item.y()) * grow,
+            item.width() + (final.width() - item.width()) * grow,
+            item.height() + (final.height() - item.height()) * grow,
+        )
+        p.save()
+        p.setOpacity(min(1.0, grow * 1.4))
+        if grow < 1:
+            p.translate(r.x(), r.y())
+            p.scale(r.width() / final.width(), r.height() / final.height())
+            p.translate(-final.x(), -final.y())
+        draw_dialog(p, icons, final, (str(ex.price), ex.currency), selected=ease(phase(t, 0.55, 0.66)))
+        p.restore()
+        note = ease(phase(t, 0.7, 0.86))
+        if note > 0:
+            theme.text(p, final.center().x(), final.bottom() + 30, "The price is selected, ready for the next key", font(11.5), faded(INK3, note), "c")
+
+    def _paint_reprice(self, p: QPainter, icons: IconStore | None, ex: Example, key_pos: QPointF, t: float) -> None:
+        """Paint the reprice step: the key, the dialog changing, then the result pop-up.
+
+        Args:
+            p (QPainter): Painter, scaled to the canvas.
+            icons (IconStore | None): Currency icons.
+            ex (Example): The reprice.
+            key_pos (QPointF): Where the key is drawn.
+            t (float): Animation time.
+
+        Returns:
+            None
+
+        """
+        page = self.page
+        confirms = page.confirms()
+        depth = press(t, 0.08)
+        label = page.key_or("calcprice_key", "Reprice")
+        kw = key3d_width(label)
+        enter_label = page.key_or("enter_key", "Enter")
+        ew = key3d_width(enter_label)
+        appear = 0.0 if confirms else ease(phase(t, 0.56, 0.64))
+        total = kw + (12 + ew) * appear
+        left = key_pos.x() - total / 2
+        draw_backdrop(p, key_pos.x(), key_pos.y(), total)
+        draw_key3d(p, left + kw / 2, key_pos.y(), label, depth)
+        typed = phase(t, 0.22, 0.38)
+        old_num, new_num = str(ex.price), str(ex.new_price)
+        if typed <= 0:
+            num, sel = old_num, 1.0
+        elif typed < 1:
+            num, sel = new_num[: max(1, round(len(new_num) * typed))], 0.0
+        else:
+            num, sel = new_num, 0.0
+        switched = ex.new_currency != ex.currency
+        roll = phase(t, 0.4, 0.56) if switched else 0.0
+        cid = ex.new_currency if roll >= 0.5 or not switched else ex.currency  # noqa: PLR2004
+        menu = (1 - abs(roll * 2 - 1)) if switched and 0 < roll < 1 else 0.0
+        if confirms:
+            confirm = press(t, 0.6, 0.14)
+        else:
+            confirm = 0.0
+            enter = press(t, 0.62, 0.16)
+            draw_key3d(p, left + kw + 12 + ew / 2, key_pos.y(), enter_label, enter, alpha=appear)
+        changed = ease(phase(t, 0.22, 0.3))
+        dialog = QRectF(318, 40, 262, 170)
+        draw_dialog(p, icons, dialog, (num, cid), selected=sel, changed=changed, confirm=confirm, menu=menu)
+        result = ease(phase(t, 0.74, 0.9))
+        if result > 0:
+            parts: list[tuple[str, str | None, bool]] = [
+                (f"{ex.price} {short_name(ex.currency)}", ex.currency, False),
+                ("→", None, False),
+                (f"{ex.new_price} {short_name(ex.new_currency)}", ex.new_currency, True),
+                (f"{MINUS}{ex.cut:.0f}%", None, False),
+            ]
+            draw_popup(p, icons, dialog.center().x(), dialog.bottom() + 40 - 8 * (1 - result), parts, result)
+
+    @staticmethod
+    def _paint_callout(p: QPainter, target: QRectF, text: str, alpha: float) -> None:
+        """Paint a small label under `target` with a short line pointing up at it.
+
+        Args:
+            p (QPainter): Painter.
+            target (QRectF): What it points at.
+            text (str): Label.
+            alpha (float): Opacity.
+
+        Returns:
+            None
+
+        """
+        x = target.center().x()
+        y = target.bottom() + 6
+        p.setPen(QPen(faded(GOLD, 0.7 * alpha), 1.2, cap=Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(x, y), QPointF(x, y + 18))
+        theme.text(p, x, y + 36, text, font(11.5, QFont.Weight.Medium), faded(GOLD, alpha), "c")
 
 
-class StepList(QWidget):
-    """The four steps: number, title, key; the current one highlighted, done ones ticked. Click to go to one."""
+class Stepper(QWidget):
+    """The four steps across the top: a progress bar each, the key and the step's name. Click to go to one."""
 
-    ROW_H = 60
-    PAD = 8
+    H = 62
+    GAP = 10
 
     def __init__(self, page: "GuidePage") -> None:
-        """Create the list.
+        """Create the stepper.
 
         Args:
             page (GuidePage): The guide.
@@ -586,20 +1068,21 @@ class StepList(QWidget):
         super().__init__()
         self.page = page
         self.setMouseTracking(True)
-        self.setFixedHeight(2 * self.PAD + STEPS * self.ROW_H)
+        self.setFixedHeight(self.H)
         self._hover: int | None = None
 
-    def row_rect(self, index: int) -> QRectF:
-        """Return a step's row rectangle.
+    def segment(self, index: int) -> QRectF:
+        """Return a step's rectangle.
 
         Args:
             index (int): Step index.
 
         Returns:
-            QRectF: Row.
+            QRectF: Segment.
 
         """
-        return QRectF(6, self.PAD + index * self.ROW_H, self.width() - 12, self.ROW_H)
+        w = (self.width() - self.GAP * (STEPS - 1)) / STEPS
+        return QRectF(index * (w + self.GAP), 0, w, self.H)
 
     def _index_at(self, pos: QPointF) -> int | None:
         """Return the step under a point.
@@ -611,7 +1094,7 @@ class StepList(QWidget):
             int | None: Step index, or None.
 
         """
-        return next((i for i in range(STEPS) if self.row_rect(i).contains(pos)), None)
+        return next((i for i in range(STEPS) if self.segment(i).contains(pos)), None)
 
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         """Track the hovered step.
@@ -673,140 +1156,34 @@ class StepList(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme.panel(p, QRectF(self.rect()))
         steps = self.page.steps()
         current, done = self.page.current, self.page.done
-        cx = 30.0
-        for i in range(STEPS - 1):  # connectors between the numbers
-            y1 = self.row_rect(i).center().y() + 14
-            y2 = self.row_rect(i + 1).center().y() - 14
-            color = QColor(LIVE) if i in done and i + 1 in done else QColor(HAIR2)
-            if i in done and i + 1 in done:
-                color.setAlpha(110)
-            p.setPen(QPen(color, 1.2))
-            p.drawLine(QPointF(cx, y1), QPointF(cx, y2))
         for i, step in enumerate(steps):
-            r = self.row_rect(i)
-            cy = r.center().y()
-            if i == current:
-                theme.rrect(p, r, 8, QColor(255, 255, 255, 13))
-            elif i == self._hover:
-                theme.rrect(p, r, 8, QColor(255, 255, 255, 6))
-            self._paint_number(p, cx, cy, i, done=i in done, current=i == current)
-            right = self.width() - 16
+            r = self.segment(i)
+            is_done, is_current = i in done, i == current
+            bar = QRectF(r.left(), 0, r.width(), 3)
+            bar_color = faded(LIVE, 0.85) if is_done else INK if is_current else QColor(255, 255, 255, 22)
+            theme.rrect(p, bar, 1.5, bar_color)
+            if i == self._hover and not is_current:
+                theme.rrect(p, QRectF(r.left(), 8, r.width(), r.height() - 8), 8, QColor(255, 255, 255, 6))
+            x = r.left() + 2
+            label_color = INK if is_current else INK2 if is_done else INK3
             if step.key:
-                kw = keycap_width(step.key)
-                draw_keycap(p, right - kw, cy - 11, step.key)
-                right -= kw + 10
+                kw = draw_keycap(p, x, 18, step.key)
+                x += kw + 10
             else:
-                draw_cursor(p, right - 17, cy - 7, INK3, 0.82)
-                right -= 26
-            f_title = font(13, QFont.Weight.Medium)
-            theme.text(p, 52, cy - 2, step.title, f_title, INK if i == current else INK2)
-            f_sub = font(11.5)
-            sub = QFontMetricsF(f_sub).elidedText(step.sub, Qt.TextElideMode.ElideRight, right - 52)
-            theme.text(p, 52, cy + 15, sub, f_sub, INK3)
-        p.end()
-
-    @staticmethod
-    def _paint_number(p: QPainter, cx: float, cy: float, index: int, *, done: bool, current: bool) -> None:  # noqa: PLR0913
-        """Paint a step's number disc: ticked when done, white when current.
-
-        Args:
-            p (QPainter): Painter.
-            cx (float): Centre x.
-            cy (float): Centre y.
-            index (int): Step index.
-            done (bool): Step done.
-            current (bool): Step shown.
-
-        Returns:
-            None
-
-        """
-        if done:
-            fill, edge = QColor(LIVE), QColor(LIVE)
-            fill.setAlpha(36)
-            edge.setAlpha(120)
-            p.setPen(QPen(edge, 1))
-            p.setBrush(fill)
-            p.drawEllipse(QPointF(cx, cy), 11, 11)
-            p.setPen(QPen(LIVE, 1.6, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPolyline([QPointF(cx - 4.2, cy + 0.2), QPointF(cx - 1.2, cy + 3.2), QPointF(cx + 4.4, cy - 3)])
-            return
-        if current:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(INK)
-            p.drawEllipse(QPointF(cx, cy), 11, 11)
-            color = QColor("#111")
-        else:
-            p.setPen(QPen(HAIR2, 1))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(QPointF(cx, cy), 10.5, 10.5)
-            color = INK3
-        theme.text(p, cx, cy + 4, str(index + 1), font(11.5, QFont.Weight.DemiBold, tnum=True), color, "c")
-
-
-class Dots(QWidget):
-    """Step dots: the current step is a wider pill."""
-
-    def __init__(self, page: "GuidePage") -> None:
-        """Create the dots.
-
-        Args:
-            page (GuidePage): The guide.
-
-        Returns:
-            None
-
-        """
-        super().__init__()
-        self.page = page
-        self.setFixedSize(16 * STEPS + 8, 12)
-
-    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
-        """Paint the dots.
-
-        Args:
-            _event (QPaintEvent | None): Paint event.
-
-        Returns:
-            None
-
-        """
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        x = 0.0
-        for i in range(STEPS):
-            if i == self.page.current:
-                p.setBrush(INK)
-                p.drawRoundedRect(QRectF(x, 3, 18, 6), 3, 3)
+                draw_cursor(p, x + 6, 21, INK2 if (is_current or is_done) else INK3, 0.85)
                 x += 26
-            else:
-                p.setBrush(QColor(LIVE) if i in self.page.done else HAIR2)
-                p.drawEllipse(QRectF(x, 3, 6, 6))
-                x += 14
-        p.end()
-
-
-class GuideCard(QWidget):
-    """The panel holding the heading, the illustration, live progress and Back/Next."""
-
-    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
-        """Paint the panel.
-
-        Args:
-            _event (QPaintEvent | None): Paint event.
-
-        Returns:
-            None
-
-        """
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        theme.panel(p, QRectF(self.rect()))
+            f_title = font(13, QFont.Weight.Medium)
+            tw = theme.text(p, x, 34, SHORT_LABELS[i], f_title, label_color)
+            if is_done:
+                cx, cy = x + tw + 12, 29.5
+                p.setPen(QPen(LIVE, 1.6, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPolyline([QPointF(cx - 4, cy), QPointF(cx - 1.2, cy + 2.8), QPointF(cx + 4, cy - 2.6)])
+            f_sub = font(11.5)
+            sub = QFontMetricsF(f_sub).elidedText(step.sub, Qt.TextElideMode.ElideRight, max(0.0, r.right() - r.left() - 4))
+            theme.text(p, r.left() + 2, 55, sub, f_sub, INK3)
         p.end()
 
 
@@ -825,7 +1202,7 @@ class GuidePage(Page):
             None
 
         """
-        super().__init__("How to use", "Four presses per item, in Path of Exile 2's merchant tab.")
+        super().__init__("How to use", "Four presses per item in your merchant tab.")
         self.c = controller
         self.sm = controller.settings_manager
         self.current = 0
@@ -833,88 +1210,59 @@ class GuidePage(Page):
         self._status: tuple[int, str, QColor] | None = None  # step, text, colour
         self._seen: HotkeyEvent | None = None  # last copy or reprice, used as the example
 
-        self.left = self._build_left()
-        self.card = self._build_card()
-
-        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.columns.setSpacing(12)
-        self.columns.addWidget(self.left, 0)
-        self.columns.addWidget(self.card, 1)
-        self.body.addLayout(self.columns)
-        self.tips = Label("", size=12, color=INK3)
-        self.tips.setWordWrap(True)
+        self.skip = button("Skip guide", on_click=self._skip)
+        self.header.addWidget(self.skip, 0, Qt.AlignmentFlag.AlignTop)
+        self.stepper = Stepper(self)
+        self.stage = GuideStage(self)
+        self.scene = self.stage  # older name
+        self.body.addWidget(self.stepper)
         self.body.addSpacing(2)
-        self.add(self.tips)
-        self.finish()
-        self._narrow: bool | None = None
-        self._set_narrow(narrow=False)
+        self.body.addWidget(self.stage, 1)
+        self.body.addSpacing(6)
+        self.body.addLayout(self._build_footer())
+        self.body.addStretch(0)
 
         controller.event_received.connect(self.on_event)
         controller.prices_changed.connect(self.refresh)
         controller.hotkeys_changed.connect(lambda _on: self.refresh())
-        controller.icons.icon_ready.connect(lambda _id: self.scene.update())
+        controller.icons.icon_ready.connect(lambda _id: self.stage.update())
         self.sm.settings_changed.connect(lambda _field, _value: self.refresh())
         self.refresh()
 
-    def _build_left(self) -> QWidget:
-        """Create the step list and the "Try it in game" note under it.
+    def _build_footer(self) -> QHBoxLayout:
+        """Create the row under the stage: heading, caption and live progress, then Back/Next.
 
         Returns:
-            QWidget: The column.
+            QHBoxLayout: The row.
 
         """
-        self.step_list = StepList(self)
-        self.practice = Panel()
-        self.practice_row = self.practice.add_row("Try it in game", "", None)
-        left = QWidget()
-        left_lay = QVBoxLayout(left)
-        left_lay.setContentsMargins(0, 0, 0, 0)
-        left_lay.setSpacing(12)
-        left_lay.addWidget(self.step_list)
-        left_lay.addWidget(self.practice)
-        left_lay.addStretch(1)
-        return left
-
-    def _build_card(self) -> GuideCard:
-        """Create the panel with the heading, the illustration, live progress and Back/Next.
-
-        Returns:
-            GuideCard: The panel.
-
-        """
-        panel = GuideCard()
-        card = QVBoxLayout(panel)
-        card.setContentsMargins(20, 16, 20, 16)
-        card.setSpacing(0)
-        self.step_label = Label("", size=11.5, color=INK3, weight=QFont.Weight.Medium)
-        self.heading = Label("", size=15, weight=QFont.Weight.Medium)
-        self.heading.setFont(font(15, QFont.Weight.Medium, display=True, track=-0.01))
+        texts = QVBoxLayout()
+        texts.setSpacing(4)
+        self.heading = Label("", size=17, weight=QFont.Weight.Medium)
+        self.heading.setFont(font(17, QFont.Weight.Medium, display=True, track=-0.015))
         self.caption = Label("", size=12.5, color=INK2)
         self.caption.setWordWrap(True)
-        self.scene = GuideScene(self)
         self.status = Label("", size=12.5, weight=QFont.Weight.Medium)
         self.status.setWordWrap(True)
-        self.dots = Dots(self)
+        self.tips = Label("", size=12, color=INK3)
+        self.tips.setWordWrap(True)
+        texts.addWidget(self.heading)
+        texts.addWidget(self.caption)
+        texts.addWidget(self.status)
+        texts.addWidget(self.tips)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
         self.back = button("Back", on_click=lambda: self.go(self.current - 1))
         self.next = button("Next", primary=True, on_click=self._next)
-        card.addWidget(self.step_label)
-        card.addSpacing(5)
-        card.addWidget(self.heading)
-        card.addSpacing(4)
-        card.addWidget(self.caption)
-        card.addSpacing(10)
-        card.addWidget(self.scene)
-        card.addSpacing(10)
-        card.addWidget(self.status)
-        card.addSpacing(12)
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
-        foot.addWidget(self.dots, 0, Qt.AlignmentFlag.AlignVCenter)
-        foot.addStretch(1)
-        foot.addWidget(self.back)
-        foot.addWidget(self.next)
-        card.addLayout(foot)
-        return panel
+        buttons.addWidget(self.back)
+        buttons.addWidget(self.next)
+        row = QHBoxLayout()
+        row.setSpacing(24)
+        row.setContentsMargins(2, 0, 0, 0)
+        row.addLayout(texts, 1)
+        row.addLayout(buttons, 0)
+        row.setAlignment(buttons, Qt.AlignmentFlag.AlignTop)
+        return row
 
     # ----- texts ---------------------------------------------------------------------------------
 
@@ -953,39 +1301,39 @@ class GuidePage(Page):
         confirm = self.c.key("enter_key")
         copy_s, open_s, reprice_s = copy or "the copy key", open_key or "the open key", reprice or "the reprice key"
         if self.confirms():
-            sub4 = "and confirms"
-            caption4 = "It types the new price, switches the currency if needed, and confirms."
+            sub4 = "types it and confirms"
+            caption4 = "PoEMarcut types the new price, switches the currency if it needs to, and confirms. That's one item done."
         else:
-            sub4 = f"then {confirm}" if confirm else "then confirm"
+            sub4 = f"types it, then {confirm}" if confirm else "types it, then confirm"
             confirm_s = confirm or "the confirm key"
-            caption4 = f"It types the new price and switches the currency if needed. Then press {confirm_s} to confirm."
+            caption4 = f"PoEMarcut types the new price and switches the currency if it needs to. Then press {confirm_s} to confirm."
         return [
             Step(
                 "Hover an item",
-                "in your shop",
+                "in your merchant tab",
                 "",
-                "Hover an item in your shop",
-                "Open your merchant tab in Path of Exile 2 and put the mouse over the item you want to sell for less.",
+                "Hover an item in your merchant tab",
+                "Open your shop in Path of Exile 2 and point at the item you want to sell for less. Its tooltip shows the price.",
             ),
             Step(
                 "Copy it",
                 "reads the price",
                 copy,
                 f"Press {copy_s} to copy it",
-                "PoEMarcut reads the item's price and currency from the copied text. Nothing visible happens in the game.",
+                "PoEMarcut copies the item's text and reads its price and currency.",
             ),
             Step(
                 "Open the price",
                 "or right-click it",
                 open_key,
                 f"Press {open_s} to open the price",
-                "Or right-click the item. Its price dialog opens with the price selected, ready for the next key.",
+                "Or right-click the item. The price dialog opens with the price selected, ready for the next key.",
             ),
             Step("Reprice", sub4, reprice, f"Press {reprice_s} to reprice", caption4),
         ]
 
     def example(self) -> Example:
-        """Return the price the illustrations show: the last real copy or reprice, else the user's own currencies.
+        """Return the price the stage shows: the last real copy or reprice, else the user's own currencies.
 
         Returns:
             Example: Item, price and what the reprice key makes of it.
@@ -1012,7 +1360,7 @@ class GuidePage(Page):
     # ----- navigation and progress ---------------------------------------------------------------
 
     def go(self, index: int) -> None:
-        """Show a step.
+        """Show a step and play its animation.
 
         Args:
             index (int): Step index; clamped to 0-3.
@@ -1021,8 +1369,12 @@ class GuidePage(Page):
             None
 
         """
-        self.current = max(0, min(STEPS - 1, index))
+        index = max(0, min(STEPS - 1, index))
+        changed = index != self.current
+        self.current = index
         self.refresh()
+        if changed:
+            self.stage.restart()
 
     def _next(self) -> None:
         """Go to the next step, or finish on the last.
@@ -1036,6 +1388,16 @@ class GuidePage(Page):
             self.finished.emit()
         else:
             self.go(self.current + 1)
+
+    def _skip(self) -> None:
+        """Leave the guide for good.
+
+        Returns:
+            None
+
+        """
+        self.mark_seen()
+        self.finished.emit()
 
     def mark_seen(self) -> None:
         """Remember the guide was seen, so it no longer opens at start.
@@ -1071,6 +1433,7 @@ class GuidePage(Page):
             new = self._amount(event.new_price, event.new_currency)
             self._status = (3, f"Done: {old} → {new}.", LIVE)
             self.go(3)
+            self.stage.restart()
         elif event.message:
             self._status = (self.current, event.message, AMBER)
             self.refresh()
@@ -1102,7 +1465,7 @@ class GuidePage(Page):
         return self._status[1]
 
     def refresh(self) -> None:
-        """Update texts, buttons and the illustration.
+        """Update texts, buttons and the stage.
 
         Returns:
             None
@@ -1110,69 +1473,24 @@ class GuidePage(Page):
         """
         steps = self.steps()
         step = steps[self.current]
-        self.step_label.setText(f"Step {self.current + 1} of {STEPS}")
         self.heading.setText(step.heading)
         self.caption.setText(step.caption)
         text = self.status_text()
         self.status.setVisible(bool(text))
         if text and self._status is not None:
-            self.status.setText(f"\u2022  {text}")
+            self.status.setText(f"•  {text}")
             self.status.set_color(self._status[2])
         self.back.setEnabled(self.current > 0)
-        self.next.setText("Done" if self.current == STEPS - 1 else "Next")
-        on = self.c.hotkeys_enabled
-        stop = self.c.key("stop_key")
-        if on:
-            hint = "Steps tick off as you press the keys in game. Hotkeys are on."
-        else:
-            hint = "Hotkeys are paused: switch them on at the bottom of the sidebar first."
-        self.practice_row.hint.setText(hint)
-        self.practice_row.hint.setVisible(True)
+        last = self.current == STEPS - 1
+        self.next.setText("Done" if last else "Next")
         keys = ", ".join(k for k in (self.c.key("copyitem_key"), self.c.key("rightclick_key"), self.c.key("calcprice_key")) if k)
-        pause = f"{stop} pauses the hotkeys. " if stop else ""
-        self.tips.setText(
-            f"Tips: {pause}Not selling? Press {keys} on it again later for another cut. "
-            "Keys only work while Path of Exile 2 is the active window."
-        )
-        self.step_list.update()
-        self.dots.update()
-        self.scene.update()
-
-    # ----- layout --------------------------------------------------------------------------------
-
-    def _set_narrow(self, *, narrow: bool) -> None:
-        """Put the step list beside the illustration, or under it on a narrow page.
-
-        Args:
-            narrow (bool): Stack them.
-
-        Returns:
-            None
-
-        """
-        if narrow == self._narrow:
-            return
-        self._narrow = narrow
-        if narrow:
-            self.columns.setDirection(QBoxLayout.Direction.BottomToTop)  # the illustration first, the step list under it
-            self.left.setMinimumWidth(0)
-            self.left.setMaximumWidth(16777215)
-            self.scene.max_scale = 1.0
+        stop = self.c.key("stop_key")
+        pause = f" {stop} pauses the hotkeys." if stop else ""
+        self.tips.setText(f"Not selling? Repeat {keys} later for another cut.{pause}")
+        self.tips.setVisible(last)
+        if self.c.hotkeys_enabled:
+            self.subtitle.setText("Four presses per item in your merchant tab. Try them in game: each step ticks off.")
         else:
-            self.columns.setDirection(QBoxLayout.Direction.LeftToRight)
-            self.left.setFixedWidth(LIST_W)
-            self.scene.max_scale = 1.3
-        self.scene.updateGeometry()
-
-    def resizeEvent(self, event: QResizeEvent | None) -> None:  # noqa: N802
-        """Switch between side by side and stacked.
-
-        Args:
-            event (QResizeEvent | None): Resize event.
-
-        Returns:
-            None
-
-        """
-        super().resizeEvent(event)
-        self._set_narrow(narrow=self.viewport().width() - 56 < NARROW_W)
+            self.subtitle.setText("Four presses per item in your merchant tab. Switch the hotkeys on to try them.")
+        self.stepper.update()
+        self.stage.update()

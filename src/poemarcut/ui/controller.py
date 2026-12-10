@@ -276,6 +276,7 @@ class Controller(QObject):
         currencies: list[str] | None = None,
         *,
         use_minimum: bool = True,
+        use_floor: bool = True,
     ) -> logic.Reprice | None:
         """Work out what F3 would do with a price, using the shown prices.
 
@@ -284,9 +285,37 @@ class Controller(QObject):
             currency_id (str | None): Current currency.
             currencies (list[str] | None): Currencies to allow (defaults to the user's list).
             use_minimum (bool): Apply the minimum discount setting (False to show the other settings on their own).
+            use_floor (bool): Apply the price floor setting.
 
         Returns:
-            logic.Reprice | None: The new price, or None if it can't go lower.
+            logic.Reprice | None: The new price, or None if it can't go lower (also when the price floor
+            stops it; `preview_outcome` tells that apart).
+
+        """
+        outcome = self.preview_outcome(price, currency_id, currencies, use_minimum=use_minimum, use_floor=use_floor)
+        return outcome if isinstance(outcome, logic.Reprice) else None
+
+    def preview_outcome(
+        self,
+        price: int,
+        currency_id: str | None,
+        currencies: list[str] | None = None,
+        *,
+        use_minimum: bool = True,
+        use_floor: bool = True,
+    ) -> logic.Reprice | logic.FloorStop | None:
+        """Work out what F3 would do with a price, including whether the price floor stops it.
+
+        Args:
+            price (int): Current price.
+            currency_id (str | None): Current currency.
+            currencies (list[str] | None): Currencies to allow (defaults to the user's list).
+            use_minimum (bool): Apply the minimum discount setting (False to show the other settings on their own).
+            use_floor (bool): Apply the price floor setting.
+
+        Returns:
+            logic.Reprice | logic.FloorStop | None: The new price, a FloorStop when the price is at the
+            floor, or None if it can't go lower for another reason.
 
         """
         s = self.settings_manager.settings
@@ -305,6 +334,8 @@ class Controller(QObject):
             minimum_discount=s.logic.minimum_discount if use_minimum else None,
             minimum_discount_currency=s.logic.minimum_discount_currency,
             price_endings=s.logic.price_endings,
+            price_floor=s.logic.price_floor if use_floor else None,
+            price_floor_currency=s.logic.price_floor_currency,
             get_exchange_rate=rate,
         )
 
@@ -664,6 +695,20 @@ class Controller(QObject):
 
         """
         return self.history.times_lowered(event.item_name, self.prices.league)
+
+    def item_memory(self, event: HotkeyEvent) -> tuple[int, float | None]:
+        """Say how often and when PoEMarcut last lowered a copied item in the current league.
+
+        Args:
+            event (HotkeyEvent): A "copied" event.
+
+        Returns:
+            tuple[int, float | None]: Number of saved reprices of the item and the Unix time of the latest
+            one; (0, None) for an item never lowered or without a name.
+
+        """
+        league = self.prices.league
+        return self.history.times_lowered(event.item_name, league), self.history.last_lowered(event.item_name, league)
 
     def clear_history(self) -> None:
         """Delete the saved history.
