@@ -6,7 +6,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
-from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtGui import QFontMetricsF, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from poemarcut import currency, history, settings
@@ -280,9 +280,12 @@ def test_history_shows_value_given_up_in_divines(qapp: QApplication) -> None:  #
 
 def test_fit_text_falls_back_to_the_short_line(qapp: QApplication) -> None:  # noqa: ARG001
     long = "this session \u00b7 2 of 5 switched currency"
+    fm = QFontMetricsF(theme.font(11.5))
+    short_w = fm.horizontalAdvance("this session") + 1  # font metrics differ per platform
+    assert fm.horizontalAdvance(long) > short_w
 
     assert stats.fit_text(long, "this session", 1000) == long
-    assert stats.fit_text(long, "this session", 90) == "this session"
+    assert stats.fit_text(long, "this session", short_w) == "this session"
     assert stats.fit_text(long, "", 60).endswith("\u2026")
 
 
