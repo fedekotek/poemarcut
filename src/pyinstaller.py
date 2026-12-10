@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import PyInstaller.__main__
@@ -27,6 +28,7 @@ def install() -> None:
     """Build release executable using PyInstaller and package it into a zip file.
 
     Set ``POEMARCUT_SKIP_TESTS=1`` to skip the test run (CI runs the tests in a separate step).
+    Exits with status 1 if the tests fail, so a script or CI step running the build fails too.
 
     Returns:
         None
@@ -34,7 +36,7 @@ def install() -> None:
     """
     if os.environ.get("POEMARCUT_SKIP_TESTS") != "1" and not run_tests():
         print("Tests failed, aborting build.")  # noqa: T201
-        return
+        sys.exit(1)
 
     # delete contents of existing dist directory so it's clean
     if (PROJ_ROOT / "dist").exists():
@@ -51,6 +53,9 @@ def install() -> None:
             "--distpath=" + str(PROJ_ROOT / "dist"),
             "--icon=" + str(PROJ_ROOT / "assets" / "icon.ico"),
             "--splash=" + str(PROJ_ROOT / "assets" / "splash.png"),
+            # keyboard.py imports it with __import__ (Windows only), which PyInstaller can't see; without it
+            # the exe falls back to pyautogui's right-click, which the game doesn't register
+            "--hidden-import=pydirectinput",
             "--add-data=" + str(PROJ_ROOT / "assets" / "icon.ico") + os.pathsep + "assets",
             "--add-data=" + str(PROJ_ROOT / "assets" / "fonts") + os.pathsep + "assets/fonts",
             "--add-data=" + str(PROJ_ROOT / "assets" / "sounds" / "*.wav") + os.pathsep + "assets/sounds",

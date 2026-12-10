@@ -3,12 +3,21 @@
 Settings are pydantic models persisted to ``settings.yaml`` in the app data folder
 (see `poemarcut.paths`). Loading is forgiving: unknown keys are ignored and an invalid
 section falls back to its defaults, so a hand-edited file never stops the app starting.
+A file that can't be read as settings at all is copied to ``settings.yaml.bad-<time>`` first.
+
+Nothing is read at import: the settings file and the shared `SettingsManager` are made the first time
+they are used (`settings_path`, `get_settings_manager`), so the app can set up logging first and see
+what loading reports. ``settings.SETTINGS_FILE`` and ``settings.settings_manager`` still work as module
+attributes (and tests may monkeypatch them).
 """
 
 import json
 import logging
+import shutil
+import threading
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -37,7 +46,94 @@ def _yaml_construct_set(loader: SafeLoader, node: SequenceNode) -> set:
 SafeLoader.add_constructor("!!python/set", _yaml_construct_set)
 
 
-SETTINGS_FILE = paths.settings_file()
+if TYPE_CHECKING:
+    # Made on first use by the module `__getattr__` below; inside this module use `settings_path()` and
+    # `get_settings_manager()`, since a bare name lookup here doesn't go through `__getattr__`.
+    SETTINGS_FILE: Path
+    settings_manager: "SettingsManager"
+
+_manager_lock = threading.Lock()
+
+
+def settings_path() -> Path:
+    """Return the settings file, working it out (and copying an old one over) the first time.
+
+    ``SETTINGS_FILE`` keeps the answer, so a test can point it somewhere else with monkeypatch.
+
+    Returns:
+        Path: The settings file.
+
+    """
+    path = globals().get("SETTINGS_FILE")
+    if path is None:
+        path = paths.settings_file()
+        globals()["SETTINGS_FILE"] = path
+    return path
+
+
+def get_settings_manager() -> "SettingsManager":
+    """Return the shared settings manager, loading the settings the first time.
+
+    It is kept as ``settings_manager``, so signals and state are shared by everything that uses it.
+
+    Returns:
+        SettingsManager: The shared instance.
+
+    """
+    with _manager_lock:  # the app makes it on the GUI thread before any hotkey thread starts; this is a backstop
+        manager = globals().get("settings_manager")
+        if manager is None:
+            manager = SettingsManager()
+            globals()["settings_manager"] = manager
+        return manager
+
+
+def __getattr__(name: str) -> object:
+    """Make ``SETTINGS_FILE`` and ``settings_manager`` on first access (PEP 562).
+
+    Args:
+        name (str): Attribute that isn't set on the module yet.
+
+    Returns:
+        object: The settings file or the shared settings manager.
+
+    Raises:
+        AttributeError: For any other name.
+
+    """
+    if name == "SETTINGS_FILE":
+        return settings_path()
+    if name == "settings_manager":
+        return get_settings_manager()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
+
+def backup_bad_file(path: Path) -> Path | None:
+    """Copy a settings file that can't be used to ``<name>.bad-<YYYYmmdd-HHMMSS>`` next to it.
+
+    The defaults replace it soon after, so this keeps the user's (maybe hand-edited) file to fix by hand.
+
+    Args:
+        path (Path): The bad settings file.
+
+    Returns:
+        Path | None: The backup, or None if it couldn't be made.
+
+    """
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")  # noqa: DTZ005 - local time is what the user expects
+    backup = path.with_name(f"{path.name}.bad-{stamp}")
+    n = 1
+    while backup.exists():  # two bad files in the same second: keep both
+        backup = path.with_name(f"{path.name}.bad-{stamp}-{n}")
+        n += 1
+    try:
+        shutil.copy2(path, backup)
+    except OSError:
+        logger.exception("Could not back up the bad settings file %s", path)
+        return None
+    return backup
+
 
 PriceEndings = Literal["exact", "charm", "round"]
 
@@ -370,6 +466,33 @@ def _load_section(name: str, model: type[BaseModel], raw_section: object) -> Bas
     return model(**current)
 
 
+def _read_settings_file(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Read the settings file as a mapping.
+
+    Args:
+        path (Path): The settings file.
+
+    Returns:
+        tuple[dict[str, Any] | None, str | None]: (mapping, None) for settings, (None, None) for an empty
+        file, or (None, what is wrong) for a file that isn't settings (not UTF-8, not YAML, not a mapping).
+
+    Raises:
+        OSError: If the file can't be read (FileNotFoundError if it's missing).
+
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return None, "isn't UTF-8 text"
+    try:
+        raw = load(text, Loader=SafeLoader)
+    except YAMLError as e:
+        return None, f"isn't valid YAML ({' '.join(str(e).split())})"
+    if isinstance(raw, dict):
+        return raw, None
+    return None, ("did not contain a mapping" if text.strip() else None)
+
+
 # The Pricing page's settings; with separate settings per league they are kept for each league with the currency list.
 PRICING_FIELDS: tuple[str, ...] = tuple(PricingSettings.model_fields)
 
@@ -479,7 +602,7 @@ def write_shared(path: Path, current: PoEMSettings) -> None:
         text = json.dumps(data, indent=2) + "\n"
     else:
         text = SHARED_HEADER + dump(data, sort_keys=False, Dumper=SafeDumper, allow_unicode=True)
-    path.write_text(text, encoding="utf-8")
+    paths.write_text_atomic(path, text)
 
 
 def _error_reason(section: str, error: ValidationError) -> str:
@@ -629,36 +752,31 @@ class SettingsManager(QObject):
         """
         return self._settings
 
-    def reload_settings(self) -> PoEMSettings:
-        """Reload settings from disk and return them.
-
-        Returns:
-            PoEMSettings: The reloaded settings object.
-
-        """
-        self._settings = self._load_settings()
-        return self._settings
-
     def _load_settings(self) -> PoEMSettings:
         """Read the settings file, or return defaults if it is missing or invalid.
+
+        A file that isn't YAML (or UTF-8), or doesn't hold a mapping, is backed up before the defaults
+        replace it (see `backup_bad_file`); an empty one is just replaced.
 
         Returns:
             PoEMSettings: Loaded or default settings.
 
         """
+        path = settings_path()
         try:
-            with SETTINGS_FILE.open(encoding="utf-8") as f:
-                raw = load(f, Loader=SafeLoader)
+            raw, problem = _read_settings_file(path)
         except FileNotFoundError:
-            logger.info("Settings file not found, creating %s with defaults", SETTINGS_FILE)
+            logger.info("Settings file not found, creating %s with defaults", path)
             self._persist_quietly(default_settings())
             return default_settings()
-        except (OSError, YAMLError):
+        except OSError:
             logger.exception("Error reading settings file; using defaults")
             return default_settings()
 
-        if not isinstance(raw, dict):
-            logger.warning("Settings file did not contain a mapping; using defaults")
+        if raw is None:
+            if problem is not None:
+                return self._replace_bad_file(path, problem)
+            logger.warning("Settings file %s is empty; using defaults", path)
             self._persist_quietly(default_settings())
             return default_settings()
 
@@ -675,6 +793,27 @@ class SettingsManager(QObject):
             self._persist_quietly(loaded)
         return loaded
 
+    def _replace_bad_file(self, path: Path, reason: str) -> PoEMSettings:
+        """Back up a settings file that can't be used, then save and return the defaults.
+
+        If the backup can't be made, the file is left alone for now (the next settings change saves over it).
+
+        Args:
+            path (Path): The settings file.
+            reason (str): What is wrong with it, for the log.
+
+        Returns:
+            PoEMSettings: Default settings.
+
+        """
+        backup = backup_bad_file(path)
+        if backup is None:
+            logger.warning("Settings file %s %s; using defaults", path, reason)
+        else:
+            logger.warning("Settings file %s %s; saved a copy as %s and using defaults", path, reason, backup)
+            self._persist_quietly(default_settings())
+        return default_settings()
+
     def _persist_quietly(self, new_settings: PoEMSettings) -> None:
         """Write settings to disk, logging instead of raising on failure.
 
@@ -688,11 +827,11 @@ class SettingsManager(QObject):
         try:
             self._write(new_settings)
         except (OSError, YAMLError):
-            logger.exception("Could not write settings file %s", SETTINGS_FILE)
+            logger.exception("Could not write settings file %s", settings_path())
 
     @staticmethod
     def _write(new_settings: PoEMSettings) -> None:
-        """Write settings to the settings file.
+        """Write settings to the settings file (atomically, see `paths.write_text_atomic`).
 
         Args:
             new_settings (PoEMSettings): Settings to write.
@@ -701,9 +840,10 @@ class SettingsManager(QObject):
             None
 
         """
-        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with SETTINGS_FILE.open("w", encoding="utf-8") as f:
-            dump(new_settings.model_dump(), f, sort_keys=False, Dumper=SafeDumper)
+        path = settings_path()
+        text = dump(new_settings.model_dump(), sort_keys=False, Dumper=SafeDumper)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        paths.write_text_atomic(path, text)
 
     def set_settings(self, new_settings: PoEMSettings) -> None:
         """Validate, save and apply new settings, emitting `settings_changed` for each changed field.
@@ -782,7 +922,3 @@ class SettingsManager(QObject):
             parts[section] = _SECTIONS[section](**{**parts[section].model_dump(), **fields})
         self.set_settings(PoEMSettings(**parts))
         logger.info("Imported settings from %s: %s", path, {section: sorted(fields) for section, fields in changes.items()})
-
-
-# Module-level shared SettingsManager instance, so signals and state are centralized.
-settings_manager = SettingsManager()

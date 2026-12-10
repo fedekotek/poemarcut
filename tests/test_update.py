@@ -73,3 +73,18 @@ def test_is_newer_compares_numbers() -> None:
     assert update.is_newer("v0.10.0", "0.9.9")
     assert not update.is_newer("v0.7.1", "0.7.1")
     assert not update.is_newer("nightly", "0.7.1")
+
+
+def test_is_newer_reads_this_version_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update, "__version__", "0.9.0")
+
+    assert not update.is_newer("v0.8.0")
+    assert not update.is_newer("v0.9.0")
+    assert update.is_newer("v0.10.0")
+
+
+def test_older_release_is_latest_whatever_this_version_is(respond, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(update, "__version__", "1.2.0")
+    respond(FakeResponse(200, {"tag_name": "v0.8.0"}))
+
+    assert update.check_for_update().state == update.LATEST

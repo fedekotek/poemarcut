@@ -241,28 +241,19 @@ def _fetch_latest_release() -> tuple[str, str | None, dict | None]:
     return "ok", str(remote_ver), data
 
 
-def get_github_version() -> str | None:
-    """Get the version of the latest GitHub release.
-
-    Returns:
-        str | None: the version string of the latest release, or None on error
-
-    """
-    status, version, _release = _fetch_latest_release()
-    return version if status == "ok" else None
-
-
-def is_newer(remote: str, local: str = __version__) -> bool:
+def is_newer(remote: str, local: str | None = None) -> bool:
     """Return whether a release version is newer than this one.
 
     Args:
         remote (str): Release version, e.g. "v0.7.2".
-        local (str): This version.
+        local (str | None): Version to compare with; None for this app's version (read at call time).
 
     Returns:
         bool: True if `remote` is newer.
 
     """
+    if local is None:
+        local = __version__
     remote_vt: tuple = version_str_to_tuple(str(remote))
     local_vt: tuple = version_str_to_tuple(str(local))
     try:
@@ -287,17 +278,6 @@ def check_for_update() -> UpdateResult:
         return UpdateResult(AVAILABLE, version, asset=parse_exe_asset(release))
     logger.info("Checked for update, none available.")
     return UpdateResult(LATEST, version)
-
-
-def is_github_update_available() -> tuple[bool, str | None]:
-    """Check the latest GitHub release for a newer version.
-
-    Returns:
-        tuple[bool, str | None]: Whether an update is available, and the latest version (None if unknown).
-
-    """
-    result = check_for_update()
-    return result.state == AVAILABLE, result.latest
 
 
 # ----- one-click update ----------------------------------------------------------------------------
