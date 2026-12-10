@@ -3,14 +3,30 @@
 import os
 import tempfile
 
-# Keep settings, caches and icons out of the real per-user folder. This must run before
-# `poemarcut.settings` is imported, because it picks the settings file at import time.
+# Keep settings, caches and icons out of the real per-user folder. This must run before any
+# settings, cache or icon path is first worked out.
 os.environ["POEMARCUT_HOME"] = tempfile.mkdtemp(prefix="poemarcut-tests-")
 
 import sys
 
 import pytest
 from PyQt6.QtWidgets import QApplication
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _shared_settings_manager() -> None:
+    """Load the shared settings manager once, from the test folder, before the first test.
+
+    It's made on first use; making it here keeps it the same for every test whichever test would
+    touch it first (some point ``settings.SETTINGS_FILE`` at their own file for a while).
+
+    Returns:
+        None
+
+    """
+    from poemarcut import settings  # noqa: PLC0415
+
+    settings.get_settings_manager()
 
 
 @pytest.fixture(autouse=True)

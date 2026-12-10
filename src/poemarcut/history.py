@@ -344,15 +344,14 @@ class History:
         return next((e.at for e in reversed(self.entries) if e.item_name == item_name and (league is None or e.league == league)), None)
 
     def _rewrite(self) -> None:
-        """Write all entries to the file again (after dropping old ones).
+        """Write all entries to the file again (after dropping old ones), atomically so a crash can't lose them.
 
         Returns:
             None
 
         """
         try:
-            with self.path.open("w", encoding="utf-8") as f:
-                f.writelines(json.dumps(asdict(e)) + "\n" for e in self.entries)
+            paths.write_text_atomic(self.path, "".join(json.dumps(asdict(e)) + "\n" for e in self.entries))
         except OSError:
             logger.exception("Could not compact the reprice history %s", self.path)
 

@@ -7,7 +7,7 @@ from logging.handlers import RotatingFileHandler
 
 from PyQt6.QtWidgets import QApplication
 
-from poemarcut import __version__, paths, settings, startup
+from poemarcut import __version__, paths, settings, single_instance, startup
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.window import MainWindow, app_icon
@@ -58,8 +58,24 @@ def setup_logging() -> None:
     )
 
 
+def _show_running_copy(instance: single_instance.SingleInstance) -> None:
+    """Ask the copy that is already running to show its window (this copy then exits).
+
+    Args:
+        instance (single_instance.SingleInstance): The lock this copy failed to take.
+
+    Returns:
+        None
+
+    """
+    logger.info("PoEMarcut is already running; asking it to show its window")
+    if not instance.notify_running():
+        logger.warning("The running copy of PoEMarcut didn't answer; exiting anyway so the hotkeys don't run twice")
+    _close_pyinstaller_splash()
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the app.
+    """Run the app, or show the copy that is already running.
 
     Args:
         argv (list[str] | None): Command-line arguments (defaults to sys.argv).
@@ -69,19 +85,26 @@ def main(argv: list[str] | None = None) -> int:
 
     """
     args = sys.argv if argv is None else argv
-    setup_logging()
+    setup_logging()  # first, so what loading the settings reports reaches the log
     logger.info("Starting PoEMarcut %s", __version__)
     app = QApplication(args)
     app.setApplicationName("PoEMarcut")
+    # One copy only: a second one would add a second keyboard hook, and every hotkey would act twice.
+    instance = single_instance.SingleInstance()
+    if not instance.acquire():
+        _show_running_copy(instance)
+        return 0
+    app.aboutToQuit.connect(instance.release)
+
+    sm = settings.get_settings_manager()
     app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)  # the window may hide in the tray
     theme.load_fonts()
     app.setFont(theme.font(13))
-
-    sm = settings.settings_manager
     theme.apply(sm.settings.gui.theme, sm.settings.gui.accent)  # colours and the style sheet, before any widget is built
     controller = Controller(sm)
     window = MainWindow(controller)
+    instance.show_requested.connect(window.bring_to_front)
     gui = sm.settings.gui
     if gui.start_with_windows != startup.is_enabled() and startup.is_supported():
         sm.update("gui", start_with_windows=startup.is_enabled())

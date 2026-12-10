@@ -10,7 +10,6 @@ dependencies = [
     "pynput (>=1.8.1,<2.0.0)",
     "pyyaml (>=6.0.3,<7.0.0)",
     "requests (>=2.32.5,<3.0.0)",
-    "pyinstaller (>=6.16.0,<7.0.0)",
     "pydirectinput (>=1.0.4,<2.0.0)",
     "pyautogui (>=0.9.54,<0.10.0)",
     "pydantic (>=2.12.5,<3.0.0)",
@@ -26,9 +25,18 @@ build-backend = "poetry.core.masonry.api"
 build = "pyinstaller:install"
 
 [dependency-groups]
-dev = ["pytest (>=9.0.2,<10.0.0)"]
+# pyinstaller only builds the exe (`poetry run build`); `poetry install` installs this group too
+dev = ["pytest (>=9.0.2,<10.0.0)", "pyinstaller (>=6.16.0,<7.0.0)"]
 
 [tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "E501",    # line too long: the code uses long lines
+    "COM812",  # trailing comma: conflicts with the formatter
+    "CPY001",  # copyright notice in every file
+    "D203",    # blank line before class docstring (D211 is used)
+    "D213",    # summary on the docstring's second line (D212 is used)
+]
 # ignore irrelevant lint warnings in tests
 per-file-ignores = { "tests/*" = [
     "D100",    # "missing docstring in public module"
