@@ -13,17 +13,20 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 3. Press `F1` (default) to copy the item's current price and currency.
 4. Press `F2` (default) or `right-click` to open the item price dialog.
 5. Press `F3` (default) to adjust the price text downward by 10% (default) and close the dialog.
-   (F3 will change to the next-lowest configured currency when the current amount is 1 or max_discount is exceeded.)
+   (F3 can also switch to a cheaper currency in your list when that gets closer to the 10% cut, see below.)
 
 - `F1` is needed for currency conversion: without it the item's currency is unknown, so prices are still reduced but never converted to another currency.
    
 Press `F6` (default) to disable hotkeys if desired. Hotkeys can be toggled from the GUI.
 
-The new price is always rounded down (decimal is truncated), to ensure the price is always reduced, even when the existing price is `2` (which will become `1` unless configured otherwise).
+### How F3 picks the new price
+F3 aims for the discount percent (default 10%) and only uses whole numbers, so the real cut is usually a bit more or less.
 
-An existing price of `1` will be changed into the next lowest currency if configured.
+1. It first tries the item's own currency. If it can cut there by between half the discount and `switch_currency_above` (default 25%), it uses the price closest to the discount. E.g. `100 chaos` → `90 chaos`, `5 chaos` → `4 chaos` (-20%).
+2. Otherwise it tries each cheaper currency in your list, most valuable first (by live exchange rate, whatever order the list is in), and takes the first one that can. E.g. `1 divine` → `4 chaos` (-22%), `2 divine` → `9 chaos` (-12%) instead of `1 divine` (-50%).
+3. If no currency can, it uses the price closest to the discount, as long as it doesn't cut more than `max_actual_discount` (default 50%). E.g. `2 exalted` → `1 exalted`.
 
-An optional setting `max_actual_discount` will prevent very low prices from being reduced further, eg `40%` will prevent `2` from being reduced to `1` (50% actual, 40% maximum).
+An optional `minimum_discount` (an amount in a chosen currency) is always taken off, even past `max_actual_discount`.
 
 A list of currency conversions is also displayed per current poe.ninja economy data.
 

@@ -16,10 +16,7 @@ from pynput.keyboard import Key, KeyCode, Listener
 from poemarcut import constants, currency, settings
 from poemarcut.focus import is_poe_game_window
 from poemarcut.item import Item, parse_int_price
-from poemarcut.logic import (
-    compute_discounted_price_and_actual,
-    convert_and_compute_price,
-)
+from poemarcut.logic import choose_reprice
 
 # pydirectinput uses Windows-only APIs at import-time; import only on Windows
 pydirectinput: Any | None = None
@@ -460,107 +457,47 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
                 # keys relative to the current currency, so a wrong guess selects the wrong currency.
                 # Unknown-currency prices are only discounted within the same currency.
 
-                # Compute integer discounted price and observed percent after integer rounding.
-                discounted_price_candidate, actual_discount = compute_discounted_price_and_actual(
-                    copied_price, discount_percent
-                )
-                next_cur_type: str | None = None
-                minimum_discount_applied = False
-                minimum_discount = settings_manager.settings.logic.minimum_discount
-                minimum_discount_currency = settings_manager.settings.logic.minimum_discount_currency
-                if minimum_discount is not None and minimum_discount_currency:
-                    amount_units = int(last_price or copied_price)
-
-                    def _get_rate(*, from_currency: str, to_currency: str) -> float:
-                        return currency.get_exchange_rate(
-                            game=game,
-                            league=league,
-                            from_currency=from_currency,
-                            to_currency=to_currency,
-                            autoupdate=settings_manager.settings.currency.autoupdate,
-                        )
-
-                    converted_price, converted_currency, converted_actual = convert_and_compute_price(
-                        original_units=amount_units,
-                        last_cur_type=last_cur_type,
-                        currencies=currencies,
-                        discount_percent=discount_percent,
-                        max_actual_discount=max_actual_discount,
-                        minimum_discount=minimum_discount,
-                        minimum_discount_currency=minimum_discount_currency,
-                        get_exchange_rate=_get_rate,
+                def _get_rate(*, from_currency: str, to_currency: str) -> float:
+                    return currency.get_exchange_rate(
+                        game=game,
+                        league=league,
+                        from_currency=from_currency,
+                        to_currency=to_currency,
+                        autoupdate=settings_manager.settings.currency.autoupdate,
                     )
-                    if converted_price is not None:
-                        discounted_price_candidate = converted_price
-                        actual_discount = converted_actual
-                        minimum_discount_applied = True
-                        if converted_currency != last_cur_type:
-                            next_cur_type = converted_currency
 
-                # if we can't go lower because price is 1 or the calculated percent discount
-                # exceeds the allowed maximum, bail out or try converting to the next currency
-                if (copied_price == 1 or actual_discount > float(max_actual_discount)) and not minimum_discount_applied:
-                    # and if we know the copied currency type and it's in our list of convertible currencies and it's not the final currency
-                    if (
-                        last_cur_type is not None
-                        and last_cur_type in currencies
-                        and last_cur_type != list(currencies)[-1]
-                    ):
-                        # Ensure max_actual_discount is respected but apply discount_percent otherwise when possible.
-                        amount_units = int(last_price or copied_price)
-
-                        def _get_rate(*, from_currency: str, to_currency: str) -> float:
-                            return currency.get_exchange_rate(
-                                game=game,
-                                league=league,
-                                from_currency=from_currency,
-                                to_currency=to_currency,
-                                autoupdate=settings_manager.settings.currency.autoupdate,
-                            )
-
-                        converted_price, converted_currency, converted_actual = convert_and_compute_price(
-                            original_units=amount_units,
-                            last_cur_type=last_cur_type,
-                            currencies=currencies,
-                            discount_percent=discount_percent,
-                            max_actual_discount=max_actual_discount,
-                            minimum_discount=minimum_discount,
-                            minimum_discount_currency=minimum_discount_currency,
-                            get_exchange_rate=_get_rate,
-                        )
-
-                        if converted_price is None:
-                            logger.info(
-                                "Unable to find a conversion path that respects max_actual_discount %.2f%%. Price not adjusted.",
-                                max_actual_discount,
-                            )
-                            return True
-
-                        discounted_price_candidate = converted_price
-                        actual_discount = converted_actual
-                        next_cur_type = converted_currency
-                    elif copied_price == 1 and last_cur_type is None:
+                # Try the item's currency and each cheaper one, and take the price whose real cut is
+                # closest to the configured discount (see logic.choose_reprice).
+                logic_settings = settings_manager.settings.logic
+                reprice = choose_reprice(
+                    price=copied_price,
+                    currency=last_cur_type if last_cur_type in currencies else None,
+                    currencies=currencies,
+                    discount_percent=discount_percent,
+                    max_actual_discount=max_actual_discount,
+                    switch_currency_above=logic_settings.switch_currency_above,
+                    minimum_discount=logic_settings.minimum_discount,
+                    minimum_discount_currency=logic_settings.minimum_discount_currency,
+                    get_exchange_rate=_get_rate,
+                )
+                if reprice is None:
+                    if copied_price == 1 and last_cur_type is None:
                         logger.warning(
-                            "Price is 1 but the item's currency is unknown, so it can't be converted to the next currency. "
+                            "Price is 1 but the item's currency is unknown, so it can't be converted to another currency. "
                             "Press the copy item hotkey on the item before opening the price dialog.",
                         )
-                        return True
-                    elif copied_price == 1:
+                    else:
                         logger.info(
-                            "Price is 1 %s, but cannot convert to next currency. Either currency type is unknown, not in the list of convertible currencies, or is the final currency.",
-                            last_cur_type or "unknown",
-                        )
-                        return True  # do nothing if parsed int is 1 and we do not know the currency type or it's the final type
-                    elif actual_discount > float(max_actual_discount):
-                        logger.info(
-                            "Calculated discount %.2f%% exceeds max allowed discount %.2f%%. Price not adjusted.",
-                            actual_discount,
+                            "No lower price for %d %s within the max discount of %d%%. Price not adjusted.",
+                            copied_price,
+                            last_cur_type or "(unknown currency)",
                             max_actual_discount,
                         )
-                        return True  # do nothing if the calculated discount exceeds the maximum allowed discount
+                    return True
 
-                # Use the precomputed integer discounted price
-                new_price: int = discounted_price_candidate
+                new_price: int = reprice.price
+                actual_discount = reprice.cut_percent
+                next_cur_type: str | None = reprice.currency if reprice.currency != last_cur_type else None
 
                 # Small delay before pasting to ensure the price dialog is ready for input
                 time.sleep(settings_manager.settings.logic.price_delay)

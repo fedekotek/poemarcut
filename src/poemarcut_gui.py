@@ -513,6 +513,22 @@ class PoEMarcutGUI(QMainWindow):
         leftthird_layout.addWidget(self.max_actual_discount_le, row_idx, 1)
         row_idx += 1
 
+        # switch-currency threshold (percent)
+        sc_setting_label: QLabel = QLabel("Switch currency above %")
+        sc_field_info = logic_settings.__class__.model_fields.get("switch_currency_above")
+        sc_setting_label.setToolTip((sc_field_info.description if sc_field_info is not None else "") or "")
+        self.switch_currency_above_le: QLineEdit = QLineEdit(str(logic_settings.switch_currency_above))
+        self.switch_currency_above_le.setValidator(QIntValidator(1, 99, parent=self.switch_currency_above_le))
+        self.switch_currency_above_le.returnPressed.connect(
+            partial(self.process_qle_int, "Logic", "switch_currency_above", self.switch_currency_above_le)
+        )
+        self.switch_currency_above_le.editingFinished.connect(
+            partial(self.process_qle_int, "Logic", "switch_currency_above", self.switch_currency_above_le)
+        )
+        leftthird_layout.addWidget(sc_setting_label, row_idx, 0)
+        leftthird_layout.addWidget(self.switch_currency_above_le, row_idx, 1)
+        row_idx += 1
+
         # minimum discount field (absolute units)
         md_setting_label: QLabel = QLabel("Min discount")
         md_field_info = logic_settings.__class__.model_fields.get("minimum_discount")
@@ -1028,6 +1044,7 @@ class PoEMarcutGUI(QMainWindow):
             if category.lower() == "logic" and setting.lower() in {
                 "discount_percent",
                 "max_actual_discount",
+                "switch_currency_above",
                 "minimum_discount",
             }:
                 self.populate_currency_mappings()
@@ -1240,6 +1257,10 @@ class PoEMarcutGUI(QMainWindow):
         elif setting == "max_actual_discount":
             with QSignalBlocker(self.max_actual_discount_le):
                 self.max_actual_discount_le.setText(str(value))
+            self.populate_currency_mappings()
+        elif setting == "switch_currency_above":
+            with QSignalBlocker(self.switch_currency_above_le):
+                self.switch_currency_above_le.setText(str(value))
             self.populate_currency_mappings()
         elif setting == "minimum_discount":
             with QSignalBlocker(self.minimum_discount_le):
@@ -1847,7 +1868,7 @@ class PoEMarcutGUI(QMainWindow):
 
             # Always insert an arrow row after the currency row (final or not)
             try:
-                adj: int = int(self.settings_manager.settings.logic.max_actual_discount)
+                adj: int = int(self.settings_manager.settings.logic.switch_currency_above)
             except (AttributeError, TypeError, ValueError):
                 adj = 0
             min_discount = self.settings_manager.settings.logic.minimum_discount
@@ -1893,22 +1914,22 @@ class PoEMarcutGUI(QMainWindow):
                         )
 
                     # Use 1 unit of the current currency as the previewed original amount
-                    converted_price, converted_currency, _converted_actual = logic.convert_and_compute_price(
-                        original_units=1,
-                        last_cur_type=c,
+                    reprice = logic.choose_reprice(
+                        price=1,
+                        currency=c,
                         currencies=currencies,
                         discount_percent=adj_discount,
                         max_actual_discount=max_actual_discount,
+                        switch_currency_above=self.settings_manager.settings.logic.switch_currency_above,
                         minimum_discount=self.settings_manager.settings.logic.minimum_discount,
                         minimum_discount_currency=self.settings_manager.settings.logic.minimum_discount_currency,
                         get_exchange_rate=_get_rate,
                     )
 
-                    if converted_price is None:
+                    if reprice is None:
                         adj_text = f"1 {lower}"
                     else:
-                        display_cur = converted_currency or lower
-                        adj_text = f"{int(converted_price)} {display_cur}"
+                        adj_text = f"{reprice.price} {reprice.currency or lower}"
 
                     adj_widget = self._make_currency_display_widget(f"{adj_discount}% off =", adj_text)
                     adj_item = QListWidgetItem()

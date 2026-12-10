@@ -87,7 +87,13 @@ class LogicSettings(BaseModel):
         default=50,
         ge=1,
         le=99,
-        description="Maximum allowed discount percent. If the calculated discount would exceed this percentage, the price will be converted or not be adjusted",
+        description="Largest cut allowed, in percent. The price is never cut by more than this, except to take off the minimum discount",
+    )
+    switch_currency_above: int = Field(
+        default=25,
+        ge=1,
+        le=99,
+        description="If the cut in the item's currency would be bigger than this percent, the price moves to the most valuable cheaper currency that can cut between half the discount percent and this",
     )
     minimum_discount: int | None = Field(
         default=None,
