@@ -44,6 +44,12 @@ def test_server_name_is_per_folder(tmp_path: Path) -> None:
     assert server_name(tmp_path / "a").startswith("poemarcut-")
 
 
+# On Windows a named-pipe write blocks until the other end reads, so both ends can't live in one thread.
+# test_a_running_copy_in_another_process_is_shown covers the real case (two processes) there.
+SAME_THREAD_PIPES = sys.platform != "win32"
+
+
+@pytest.mark.skipif(not SAME_THREAD_PIPES, reason="client and server in one thread can't talk over a Windows pipe")
 def test_second_copy_is_refused_and_shows_the_first(qapp: QApplication, tmp_path: Path, first: SingleInstance) -> None:
     shown: list[bool] = []
     first.show_requested.connect(lambda: shown.append(True))
@@ -201,11 +207,12 @@ def test_main_second_copy_shows_the_first_and_exits(qapp: QApplication, tmp_path
     running.show_requested.connect(lambda: shown.append(True))
     try:
         assert poemarcut_gui.main(["poemarcut"]) == 0
-        _wait_for(qapp, lambda: shown)
+        _wait_for(qapp, lambda: shown, seconds=5.0 if SAME_THREAD_PIPES else 0.2)
     finally:
         running.release()
 
-    assert shown == [True]
+    if SAME_THREAD_PIPES:  # see SAME_THREAD_PIPES; the exit and the settings check below hold everywhere
+        assert shown == [True]
     assert main_env == ["logging"]  # the second copy never loads (or saves) settings
 
 
