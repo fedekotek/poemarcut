@@ -163,10 +163,37 @@ def fit_text(text: str, short: str, width: float, size: float = 11.5) -> str:
     return fm.elidedText(short or text, Qt.TextElideMode.ElideRight, width)
 
 
-class StatsRow(QWidget):
-    """A row of stat tiles in one panel."""
+def _ink_x(left: float, text: str, f: QFont) -> float:
+    """Return where to draw `text` so its first glyph's ink, not its advance box, starts at `left`.
 
-    HEIGHT = 84
+    Large digits carry more side bearing than small text, so without this a big number looks
+    indented next to the label above it.
+
+    Args:
+        left (float): Where the ink should start.
+        text (str): Text to draw.
+        f (QFont): Font it is drawn in.
+
+    Returns:
+        float: The x to pass to the text drawing call.
+
+    """
+    if not text:
+        return left
+    outline = QPainterPath()
+    outline.addText(0, 0, f, text[:2])  # exact glyph outlines; side bearings from metrics are hinted
+    return left - outline.boundingRect().left()
+
+
+class StatsRow(QWidget):
+    """A row of stat tiles in one panel.
+
+    The rows are spaced by cap height, so the space above the label's capitals, between the
+    rows, and below the last baseline is optically even.
+    """
+
+    PAD = 16.0  # panel edge to the label's cap top, and last baseline to the panel edge
+    GAP = 9.0  # baseline of one row to the cap top of the next
 
     def __init__(self, tiles: Callable[[], Sequence[Tile]]) -> None:
         """Create the row.
@@ -180,7 +207,17 @@ class StatsRow(QWidget):
         """
         super().__init__()
         self._tiles = tiles
-        self.setFixedHeight(self.HEIGHT)
+        self.f_label = font(12)
+        self.f_value = font(23, QFont.Weight.DemiBold, display=True, tnum=True, track=-0.02)
+        self.f_unit = font(13)
+        self.f_sub = font(11.5)
+        cap = {f: QFontMetricsF(f).capHeight() for f in (self.f_label, self.f_value, self.f_sub)}
+        self.label_y = self.PAD + cap[self.f_label]
+        self.value_y = self.label_y + self.GAP + cap[self.f_value]
+        self.sub_y = self.value_y + self.GAP + cap[self.f_sub]
+        self.value_cap = cap[self.f_value]
+        self.height_px = round(self.sub_y + self.PAD)
+        self.setFixedHeight(self.height_px)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._clock = QTimer(self)  # keeps "today" and "since" current; display only
         self._clock.setInterval(60_000)
@@ -203,7 +240,7 @@ class StatsRow(QWidget):
             QSize: Size.
 
         """
-        return QSize(600, self.HEIGHT)
+        return QSize(600, self.height_px)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the tiles.
@@ -227,16 +264,20 @@ class StatsRow(QWidget):
             x = i * cell_w
             if i:
                 p.setPen(QPen(theme.HAIR, 1))
-                p.drawLine(QPointF(x + 0.5, 14), QPointF(x + 0.5, self.height() - 14))
+                p.drawLine(QPointF(round(x) + 0.5, self.PAD), QPointF(round(x) + 0.5, self.height() - self.PAD))
             left = x + 16
-            theme.text(p, left, 26, tile.label, font(12), INK3)
-            vw = theme.text(p, left, 55, tile.value, font(23, QFont.Weight.DemiBold, display=True, tnum=True, track=-0.02), INK)
+            theme.text(p, _ink_x(left, tile.label, self.f_label), self.label_y, tile.label, self.f_label, INK3)
+            vx = _ink_x(left, tile.value, self.f_value)
+            right = vx + theme.text(p, vx, self.value_y, tile.value, self.f_value, INK)
             if tile.unit:
-                vw += 5 + theme.text(p, left + vw + 5, 55, tile.unit, font(13), INK3)
+                right += 5 + theme.text(p, right + 5, self.value_y, tile.unit, self.f_unit, INK3)
             if tile.spark:
-                self._spark(p, QRectF(left + vw + 12, 36, cell_w - vw - 44, 20), tile.spark)
+                # Bars stand on the number's baseline and the tallest reaches its cap height.
+                spark = QRectF(right + 10, self.value_y - self.value_cap, x + cell_w - 16 - right - 10, self.value_cap)
+                self._spark(p, spark, tile.spark)
             if tile.sub:
-                theme.text(p, left, 72, fit_text(tile.sub, tile.sub_short, cell_w - 32), font(11.5), INK3)
+                sub = fit_text(tile.sub, tile.sub_short, cell_w - 32)
+                theme.text(p, _ink_x(left, sub, self.f_sub), self.sub_y, sub, self.f_sub, INK3)
         p.end()
 
     @staticmethod
@@ -256,11 +297,11 @@ class StatsRow(QWidget):
             return
         top = max(counts) or 1
         gap = 2.0
-        bar_w = max(2.0, min(6.0, (r.width() - gap * (len(counts) - 1)) / len(counts)))
-        x = r.right() - len(counts) * bar_w - (len(counts) - 1) * gap
+        bar_w = max(2.0, min(5.0, (r.width() - gap * (len(counts) - 1)) / len(counts)))
+        x = r.left()  # right after the number, so the trend reads as part of it
         p.setPen(Qt.PenStyle.NoPen)
         for i, n in enumerate(counts):
-            h = max(2.0, r.height() * n / top) if n else 2.0
+            h = max(2.0, r.height() * n / top) if n else 1.5
             color = INK if i == len(counts) - 1 else QColor(255, 255, 255, 46 if n else 18)
             path = QPainterPath()
             path.addRoundedRect(QRectF(x, r.bottom() - h, bar_w, h), 1.5, 1.5)
