@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
+from poemarcut.ui.chrome import draw_mark
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import MINUS, short_name
 from poemarcut.ui.pages import Page
@@ -315,32 +316,6 @@ def draw_mouse(p: QPainter, cx: float, cy: float, lit: float) -> None:
     p.drawPath(path)
     p.drawLine(QPointF(cx - 13, cy - 4), QPointF(cx + 13, cy - 4))
     p.drawLine(QPointF(cx, cy - 19), QPointF(cx, cy - 4))
-
-
-def draw_mark(p: QPainter, x: float, y: float, s: float) -> None:
-    """Draw PoEMarcut's mark (three descending steps on a light tile, a dark one in light mode).
-
-    Args:
-        p (QPainter): Painter.
-        x (float): Left.
-        y (float): Top.
-        s (float): Size.
-
-    Returns:
-        None
-
-    """
-    g = QLinearGradient(0, y, 0, y + s)
-    g.setColorAt(0, theme.MARK_TOP)
-    g.setColorAt(1, theme.MARK_BOTTOM)
-    theme.rrect(p, QRectF(x, y, s, s), s * 0.28, QBrush(g))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(theme.MARK_INK)
-    for i in range(3):
-        bw = s * 0.16
-        bh = s * (0.52 - i * 0.14)
-        bx = x + s * 0.24 + i * (bw + s * 0.06)
-        p.drawRoundedRect(QRectF(bx, y + s * 0.76 - bh, bw, bh), 1, 1)
 
 
 # The merchant tab: (column, row, width, height, kind). kind is "rare", "magic", "normal" or a currency id.

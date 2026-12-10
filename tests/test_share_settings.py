@@ -242,7 +242,7 @@ def test_import_button_applies_the_file_and_the_pages_follow(window: MainWindow,
         },
     )
     monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *_a, **_k: (str(friend), "")))
-    monkeypatch.setattr("poemarcut.ui.pages.sound.play", lambda _kind: True)
+    monkeypatch.setattr("poemarcut.ui.pages.general.sound.play", lambda _kind: True)
 
     window.window_page.import_button.click()
 
