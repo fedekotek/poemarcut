@@ -21,6 +21,10 @@ PoEMarcut does the maths instead. Hover an item, press F1, F2, F3, and its price
     <td width="50%"><img src="docs/screenshots/pricing.png" alt="Pricing settings with live explanations"><br><sub><b>Pricing</b>: how big a cut, when to switch currency, and limits, explained with today's prices.</sub></td>
     <td width="50%"><img src="docs/screenshots/currencies.png" alt="Currencies: league, your currencies sorted by live value"><br><sub><b>Currencies</b>: your league and currencies, sorted by live value.</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/hotkeys.png" alt="Hotkeys: the game keys, PoEMarcut's own keys and developer mode"><br><sub><b>Hotkeys</b>: rebind any key; the game keys are kept apart from PoEMarcut's own.</sub></td>
+    <td width="50%"><img src="docs/screenshots/light.png" alt="Overview in the light theme with the gold accent"><br><sub><b>Appearance</b>: dark or light, mono or gold.</sub></td>
+  </tr>
 </table>
 
 <sub>Screenshots use example history.</sub>
