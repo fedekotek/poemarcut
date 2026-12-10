@@ -601,6 +601,46 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
             _last_price, _last_type, _last_item_name = None, None, None
 
 
+def _right_click() -> None:
+    """Right-click the hovered item to open its price dialog.
+
+    Returns:
+        None
+
+    """
+    logger.info("Opening the price dialog with a right click.")
+    # pydirectinput because pyautogui's right click doesn't register in the game on Windows
+    if platform.system() == "Windows" and pydirectinput is not None:
+        pydirectinput.rightClick()
+    else:
+        pyautogui.rightClick()
+
+
+def _handle_dev_combo(settings_manager: settings.SettingsManager) -> None:
+    """Developer mode: copy the item, open its price dialog and reprice it in one key press.
+
+    This does three game actions and reads the clipboard twice in one press, which GGG's
+    third-party policy doesn't allow. It only runs when the user turned developer mode on
+    (off by default, behind a warning); the normal keys stay one action each.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings, passed on to the reprice step.
+
+    Returns:
+        None
+
+    """
+    logger.warning("Developer mode one-key reprice: copy, open and reprice in one press.")
+    _handle_copy_item()
+    with _state_lock:
+        copied = _last_price is not None
+    if not copied:
+        return  # the copy step already told the user what went wrong; don't right-click blindly
+    _right_click()
+    time.sleep(settings_manager.settings.logic.combo_open_delay)  # let the price dialog open
+    _handle_calc_price(settings_manager)
+
+
 def on_release(  # noqa: C901, PLR0912
     key: Key | KeyCode | None,
 ) -> bool:
@@ -648,14 +688,14 @@ def on_release(  # noqa: C901, PLR0912
         elif _pressed("rightclick_key"):
             # Only right-click here: GGG's macro rules allow one game interaction per key press,
             # so copying the item (copyitem_key) stays a separate hotkey.
-            logger.info("Opening the price dialog with a right click.")
-            # pydirectinput because pyautogui's right click doesn't register in the game on Windows
-            if platform.system() == "Windows" and pydirectinput is not None:
-                pydirectinput.rightClick()
-            else:
-                pyautogui.rightClick()
+            _right_click()
         elif _pressed("calcprice_key"):
             _handle_calc_price(settings_manager)
+        elif _pressed("combo_key"):
+            if settings_manager.settings.logic.dev_mode:
+                _handle_dev_combo(settings_manager)
+            else:
+                logger.debug("One-key reprice pressed while developer mode is off; ignored.")
         elif _pressed("enter_key"):
             if not settings_manager.settings.logic.enter_after_calcprice:
                 pyautogui.press("enter")

@@ -54,6 +54,10 @@ class KeySettings(BaseModel):
     )
     enter_key: str = Field(default="f4", description="Presses Enter to confirm the new price in the dialog")
     stop_key: str = Field(default="f6", description="Stops listening for hotkeys until turned back on")
+    combo_key: str = Field(
+        default="f5",
+        description="Developer mode only: copies the item, opens its price dialog and reprices it in one press",
+    )
 
     @field_validator("copyitem_key", "rightclick_key", "calcprice_key", "enter_key", "stop_key")
     @classmethod
@@ -116,6 +120,19 @@ class LogicSettings(BaseModel):
         ge=0.1,
         le=5.0,
         description="Delay in seconds between copying the old price and pasting the new one",
+    )
+    dev_mode: bool = Field(
+        default=False,
+        description=(
+            "Developer mode: lets combo_key copy, open and reprice in one press. This breaks GGG's "
+            "one-action-per-key-press rule and can get the account banned; off by default, use at your own risk"
+        ),
+    )
+    combo_open_delay: float = Field(
+        default=0.35,
+        ge=0.1,
+        le=3.0,
+        description="Developer mode: seconds to wait for the price dialog to open before repricing",
     )
 
 
