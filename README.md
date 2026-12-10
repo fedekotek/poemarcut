@@ -70,6 +70,8 @@ Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices t
 ### About and updates
 **About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
 
+When a newer version is out, **About → Update now** downloads the new `poemarcut.exe`, checks it against the SHA-256 checksum GitHub lists for the release, swaps it in (the old one stays as `poemarcut.old.exe` until the next start) and restarts PoEMarcut. If the download fails or can't be verified, it opens the release page instead; running from source, the button just opens the release page.
+
 ## GGG TOS Compliance
 Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:
 
