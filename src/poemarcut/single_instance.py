@@ -33,6 +33,7 @@ MAX_MESSAGE_BYTES = 64  # anything longer isn't from PoEMarcut
 CONNECT_TRIES = 10  # the first copy may have just taken the lock and not be listening yet
 CONNECT_RETRY_SECONDS = 0.2
 TIMEOUT_MS = 1000
+READ_WAIT_MS = 500  # how long the first copy waits for a new client's message
 
 
 def server_name(folder: Path) -> str:
@@ -154,8 +155,26 @@ class SingleInstance(QObject):
             if sock is None:
                 break
             sock.readyRead.connect(lambda s=sock: self._read(s))
-            sock.disconnected.connect(sock.deleteLater)
-            self._read(sock)  # the message may be here already
+            sock.disconnected.connect(lambda s=sock: self._on_disconnected(s))
+            if not sock.canReadLine():
+                # On Windows the pipe's data often isn't buffered yet, and a client that already hung up
+                # would never send readyRead. A second copy only connects at its start, so a short wait is fine.
+                sock.waitForReadyRead(READ_WAIT_MS)
+            self._read(sock)
+
+    def _on_disconnected(self, sock: QLocalSocket) -> None:
+        """Read whatever a client sent before hanging up, then free its socket.
+
+        Args:
+            sock (QLocalSocket): The client.
+
+        Returns:
+            None
+
+        """
+        if sock.bytesAvailable():
+            self._read(sock)
+        sock.deleteLater()
 
     def _read(self, sock: QLocalSocket) -> None:
         """Handle a client's message once its line is complete: "show" emits `show_requested`.
@@ -171,6 +190,9 @@ class SingleInstance(QObject):
             if sock.bytesAvailable() > MAX_MESSAGE_BYTES:
                 sock.abort()
             return
+        if sock.property("handled"):
+            return
+        sock.setProperty("handled", True)  # noqa: FBT003
         message = bytes(sock.readLine(MAX_MESSAGE_BYTES + 1)).strip()
         sock.disconnectFromServer()
         if message == SHOW_MESSAGE:
