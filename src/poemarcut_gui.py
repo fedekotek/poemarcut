@@ -7,7 +7,15 @@ from logging.handlers import RotatingFileHandler
 
 from PyQt6.QtWidgets import QApplication
 
-from poemarcut import __version__, paths, settings, startup
+from poemarcut import (
+    __version__,
+    i18n,
+    paths,
+    restart,
+    settings,
+    single_instance,
+    startup,
+)
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.window import MainWindow, app_icon
@@ -58,8 +66,24 @@ def setup_logging() -> None:
     )
 
 
+def _show_running_copy(instance: single_instance.SingleInstance) -> None:
+    """Ask the copy that is already running to show its window (this copy then exits).
+
+    Args:
+        instance (single_instance.SingleInstance): The lock this copy failed to take.
+
+    Returns:
+        None
+
+    """
+    logger.info("PoEMarcut is already running; asking it to show its window")
+    if not instance.notify_running():
+        logger.warning("The running copy of PoEMarcut didn't answer; exiting anyway so the hotkeys don't run twice")
+    _close_pyinstaller_splash()
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run the app.
+    """Run the app, or show the copy that is already running.
 
     Args:
         argv (list[str] | None): Command-line arguments (defaults to sys.argv).
@@ -69,23 +93,33 @@ def main(argv: list[str] | None = None) -> int:
 
     """
     args = sys.argv if argv is None else argv
-    setup_logging()
+    setup_logging()  # first, so what loading the settings reports reaches the log
     logger.info("Starting PoEMarcut %s", __version__)
     app = QApplication(args)
     app.setApplicationName("PoEMarcut")
+    # One copy only: a second one would add a second keyboard hook, and every hotkey would act twice.
+    # After "Restart now" the old copy may take a moment to let go of the lock, so a restarted copy waits.
+    restarted = restart.RESTARTED_ARG in args
+    instance = single_instance.SingleInstance()
+    if not instance.acquire(wait_ms=restart.LOCK_WAIT_MS if restarted else 0):
+        _show_running_copy(instance)
+        return 0
+    app.aboutToQuit.connect(instance.release)
+
+    sm = settings.get_settings_manager()
+    i18n.set_language(sm.settings.gui.language)  # before any widget is made: texts are translated as they're built
     app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)  # the window may hide in the tray
     theme.load_fonts()
     app.setFont(theme.font(13))
-    app.setStyleSheet(theme.STYLE_SHEET)
-
-    sm = settings.settings_manager
+    theme.apply(sm.settings.gui.theme, sm.settings.gui.accent)  # colours and the style sheet, before any widget is built
     controller = Controller(sm)
-    window = MainWindow(controller)
+    window = MainWindow(controller, instance=instance)
+    instance.show_requested.connect(window.bring_to_front)
     gui = sm.settings.gui
     if gui.start_with_windows != startup.is_enabled() and startup.is_supported():
         sm.update("gui", start_with_windows=startup.is_enabled())
-    minimized = startup.MINIMIZED_ARG in args or gui.start_minimized
+    minimized = not restarted and (startup.MINIMIZED_ARG in args or gui.start_minimized)  # a restart comes back to the window
     if minimized and window.tray is not None:
         logger.info("Starting hidden in the tray")
     else:

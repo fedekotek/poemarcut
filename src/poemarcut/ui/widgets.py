@@ -44,7 +44,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import constants, currency, keyboard
+from poemarcut import constants, currency, hotkeys, keyboard
+from poemarcut.i18n import tr
 from poemarcut.ui import theme
 from poemarcut.ui.theme import HAIR, HAIR2, INK, INK2, INK3, font, hline, rrect
 
@@ -176,7 +177,7 @@ def draw_orb(p: QPainter, store: IconStore | None, currency_id: str, cx: float, 
     pm = store.pixmap(currency_id) if store is not None else None
     if pm is None:
         p.setPen(QPen(HAIR2, 1))
-        p.setBrush(QColor(255, 255, 255, 8))
+        p.setBrush(theme.tint(8))
         p.drawEllipse(QPointF(cx, cy), size * 0.32, size * 0.32)
         return
     p.save()
@@ -202,12 +203,12 @@ def draw_keycap(p: QPainter, x: float, y: float, label: str) -> float:
     p.setFont(f)
     w = max(26.0, p.fontMetrics().horizontalAdvance(label) + 14.0)
     r = QRectF(x, y, w, 22)
-    rrect(p, r.translated(0, 1.5), 6, QColor(0, 0, 0, 200))  # key wall
+    rrect(p, r.translated(0, 1.5), 6, theme.KEY_WALL)  # key wall
     g = QLinearGradient(0, y, 0, y + 22)
-    g.setColorAt(0, QColor("#202023"))
-    g.setColorAt(1, QColor("#151517"))
+    g.setColorAt(0, theme.KEY_TOP)
+    g.setColorAt(1, theme.KEY_BOTTOM)
     rrect(p, r, 6, QBrush(g), HAIR2)
-    hline(p, x + 5, x + w - 5, y + 1, QColor(255, 255, 255, 22))  # top light
+    hline(p, x + 5, x + w - 5, y + 1, theme.sheen(22))  # top light
     theme.text(p, x + w / 2, y + 15, label, f, INK, "c")
     return w
 
@@ -222,7 +223,7 @@ def key_label(key_str: str) -> str:
         str: Label such as "F3" or "A".
 
     """
-    return key_str.upper() if len(key_str) <= 3 else key_str.replace("_", " ").title()  # noqa: PLR2004
+    return hotkeys.key_label(key_str)
 
 
 class PointerTip(QWidget):
@@ -240,8 +241,8 @@ class PointerTip(QWidget):
     PAD_Y = 8.0
     RADIUS = 7.0
     MAX_TEXT_W = 260.0
-    FILL = QColor("#222226")
-    BORDER = QColor(255, 255, 255, 40)
+    FILL = theme.POINTER_TIP
+    BORDER = theme.POINTER_TIP_BORDER
 
     def __init__(self, parent: QWidget | None = None) -> None:
         """Create the (hidden) tip.
@@ -257,18 +258,24 @@ class PointerTip(QWidget):
         self.hide()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
+        self.title: str | None = None
         self.below = True
         self.arrow_x = 0.0  # arrow tip, in tip coordinates
         self._font = font(12.5)
+        self._title_font = font(12.5, QFont.Weight.Medium)
+        self._body_font = font(12)
         self._text_rect = QRectF()
+        self._title_rect = QRectF()
 
-    def show_for(self, owner: QWidget, anchor: QRect, text: str) -> None:
+    def show_for(self, owner: QWidget, anchor: QRect, text: str, *, title: str | None = None, width: float | None = None) -> None:
         """Show `text` pointing at `anchor`.
 
         Args:
             owner (QWidget): Widget the anchor belongs to; the tip is shown in its window.
             anchor (QRect): What the tip explains, in `owner`'s coordinates.
             text (str): Tip text; wraps at a comfortable width.
+            title (str | None): A heading above the text, e.g. an item's name (the text is then a little smaller).
+            width (float | None): Widest the text may get before wrapping; defaults to `MAX_TEXT_W`.
 
         Returns:
             None
@@ -279,21 +286,31 @@ class PointerTip(QWidget):
             self.setParent(host)
         anchor = QRect(owner.mapTo(host, anchor.topLeft()), anchor.size())
         self.text = text
-        fm = QFontMetricsF(self._font)
-        bounds = fm.boundingRect(QRectF(0, 0, self.MAX_TEXT_W, 10_000), Qt.TextFlag.TextWordWrap, text)
-        w = round(bounds.width() + 2 * self.PAD_X) + 1
-        h = round(bounds.height() + 2 * self.PAD_Y + self.ARROW) + 1
+        self.title = title or None
+        max_w = width or self.MAX_TEXT_W
+        wrap = Qt.TextFlag.TextWordWrap
+        body_font = self._body_font if self.title else self._font
+        bounds = QFontMetricsF(body_font).boundingRect(QRectF(0, 0, max_w, 10_000), wrap, text) if text else QRectF()
+        head = QFontMetricsF(self._title_font).boundingRect(QRectF(0, 0, max_w, 10_000), wrap, self.title) if self.title else QRectF()
+        gap = 6.0 if self.title and text else 0.0
+        content_w = max(bounds.width(), head.width())
+        content_h = head.height() + gap + bounds.height()
+        w = round(content_w + 2 * self.PAD_X) + 1
+        h = round(content_h + 2 * self.PAD_Y + self.ARROW) + 1
         layout = host.layout()
         m = layout.contentsMargins() if layout is not None else None  # e.g. the window's shadow margin
         area = host.rect().adjusted(m.left(), m.top(), -m.right(), -m.bottom()) if m is not None else host.rect()
         area = area.adjusted(4, 4, -4, -4)
-        self.below = anchor.bottom() + self.GAP + h <= area.bottom()
+        room_below = area.bottom() - anchor.bottom() - self.GAP
+        room_above = anchor.top() - self.GAP - area.top()
+        self.below = room_below >= h or (room_above < h and room_below >= room_above)  # a tall tip goes where it fits best
         cx = anchor.center().x() + (anchor.width() % 2) / 2
         x = round(min(max(cx - w / 2, area.left() + 4), area.right() - 4 - w))
-        y = round(anchor.bottom() + 1 + self.GAP if self.below else anchor.top() - self.GAP - h)
+        y = round(anchor.bottom() + 1 + self.GAP if self.below else max(area.top(), anchor.top() - self.GAP - h))
         self.arrow_x = min(max(cx - x, self.RADIUS + self.ARROW), w - self.RADIUS - self.ARROW)
-        top = self.ARROW if self.below else 0.0
-        self._text_rect = QRectF(self.PAD_X, top + self.PAD_Y, bounds.width() + 1, bounds.height())
+        top = (self.ARROW if self.below else 0.0) + self.PAD_Y
+        self._title_rect = QRectF(self.PAD_X, top, head.width() + 1, head.height())
+        self._text_rect = QRectF(self.PAD_X, top + head.height() + gap, bounds.width() + 1, bounds.height())
         self.setGeometry(x, y, w, h)
         self.show()
         self.raise_()
@@ -340,9 +357,19 @@ class PointerTip(QWidget):
         p.fillPath(shape, self.FILL)
         p.setPen(QPen(self.BORDER, 1))
         p.drawPath(shape)
-        p.setFont(self._font)
-        p.setPen(INK)
-        p.drawText(self._text_rect, int(Qt.TextFlag.TextWordWrap), self.text)
+        wrap = int(Qt.TextFlag.TextWordWrap)
+        if self.title:
+            p.setFont(self._title_font)
+            p.setPen(theme.TIP_INK)
+            p.drawText(self._title_rect, wrap, self.title)
+            body = QColor(theme.TIP_INK)
+            body.setAlpha(190)
+            p.setFont(self._body_font)
+            p.setPen(body)
+        else:
+            p.setFont(self._font)
+            p.setPen(theme.TIP_INK)
+        p.drawText(self._text_rect, wrap, self.text)
         p.end()
 
 
@@ -364,19 +391,31 @@ class Label(QLabel):
         """
         super().__init__(text)
         self.setFont(font(size, weight))
+        self._color = color
         self.set_color(color)
+        theme.changes.changed.connect(self._restyle)
 
     def set_color(self, color: QColor) -> None:
         """Change the text colour.
 
         Args:
-            color (QColor): New colour.
+            color (QColor): New colour; a theme token keeps following the theme.
 
         Returns:
             None
 
         """
-        self.setStyleSheet(f"color: {color.name(QColor.NameFormat.HexArgb)}; background: transparent;")
+        self._color = color
+        self._restyle()
+
+    def _restyle(self) -> None:
+        """Write the colour into the style sheet again (after a theme switch recoloured the token).
+
+        Returns:
+            None
+
+        """
+        self.setStyleSheet(f"color: {self._color.name(QColor.NameFormat.HexArgb)}; background: transparent;")
 
 
 class Panel(QWidget):
@@ -542,6 +581,7 @@ class Toggle(QAbstractButton):
             None
 
         """
+        self._anim.stop()  # a click's animation would otherwise carry the knob to the old target
         self.blockSignals(True)  # noqa: FBT003
         self.setChecked(checked)
         self.blockSignals(False)  # noqa: FBT003
@@ -570,8 +610,8 @@ class Toggle(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(0.5, 1.5, 33, 17)
-        off = QColor(255, 255, 255, 24)
-        on = QColor(INK)
+        off = QColor(theme.TOGGLE_OFF)
+        on = QColor(theme.ACCENT)
         track = QColor(
             round(off.red() + (on.red() - off.red()) * self._pos),
             round(off.green() + (on.green() - off.green()) * self._pos),
@@ -581,9 +621,12 @@ class Toggle(QAbstractButton):
         if not self.isEnabled():
             track.setAlpha(track.alpha() // 2)
         rrect(p, r, 8.5, track, HAIR if self._pos < 0.5 else None)  # noqa: PLR2004
-        knob_x = 2 + self._pos * 14
+        knob_x = 2 + self._pos * 16  # same 2 px gap at both ends of the 33 px track
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#0b0b0c") if self._pos > 0.5 else QColor("#d4d4d8"))  # noqa: PLR2004
+        if theme.LIFT.alpha():
+            p.setBrush(theme.LIFT)
+            p.drawEllipse(QRectF(knob_x + 0.5, 4.0, 13, 13))
+        p.setBrush(theme.KNOB_ON if self._pos > 0.5 else theme.KNOB_OFF)  # noqa: PLR2004
         p.drawEllipse(QRectF(knob_x + 0.5, 3.5, 13, 13))
         p.end()
 
@@ -671,17 +714,19 @@ class Segmented(QWidget):
         """
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rrect(p, QRectF(self.rect()), 8, theme.FIELD, HAIR2)
+        rrect(p, QRectF(self.rect()), 8, theme.SEG_TRACK, HAIR2)
         x = 3.0
         f = font(12.5, QFont.Weight.Medium)
         for (value, label), w in zip(self._options, self._widths, strict=True):
             selected = value == self._value
             if selected:
+                if theme.LIFT.alpha():
+                    rrect(p, QRectF(x, 4, w, 24), 6, theme.LIFT)
                 g = QLinearGradient(0, 3, 0, 27)
-                g.setColorAt(0, QColor("#26262a"))
-                g.setColorAt(1, QColor("#1d1d20"))
+                g.setColorAt(0, theme.SEG_TOP)
+                g.setColorAt(1, theme.SEG_BOTTOM)
                 rrect(p, QRectF(x, 3, w, 24), 6, QBrush(g), HAIR2)
-            theme.text(p, x + w / 2, 19.5, label, f, INK if selected else INK2, "c")
+            theme.text(p, x + w / 2, 19.5, label, f, theme.ACCENT_TEXT if selected else INK2, "c")
             x += w
         p.end()
 
@@ -969,7 +1014,7 @@ class HotkeyField(QPushButton):
         self.setFixedWidth(130)
         self.setFont(font(12.5, QFont.Weight.Medium))
         self.clicked.connect(self._start)
-        self.setToolTip("Click, then press the new key. Esc cancels.")
+        self.setToolTip(tr("Click, then press the new key. Esc cancels."))
         self._refresh()
 
     def set_key(self, key_str: str) -> None:
@@ -993,7 +1038,7 @@ class HotkeyField(QPushButton):
             None
 
         """
-        self.setText("Press a key…" if self._listening else key_label(self._key))
+        self.setText(tr("Press a key…") if self._listening else key_label(self._key) or tr("Not set"))
 
     def _start(self) -> None:
         """Start listening for the next key press.
@@ -1068,3 +1113,38 @@ def merchant_currency_ids() -> list[str]:
 
     """
     return list(constants.MERCHANT_CURRENCIES)
+
+
+def controls(*widgets: QWidget) -> QWidget:
+    """Put several controls side by side, e.g. an amount and its currency, for one setting row.
+
+    Args:
+        *widgets (QWidget): Controls, left to right.
+
+    Returns:
+        QWidget: A row holding them, without margins and 8 px apart.
+
+    """
+    box = QWidget()
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(8)
+    for widget in widgets:
+        lay.addWidget(widget)
+    return box
+
+
+def indent[W: QWidget](row: W) -> W:
+    """Indent a setting row under the switch above it, as one of that switch's options.
+
+    Args:
+        row (W): The row (a SettingRow).
+
+    Returns:
+        W: The same row.
+
+    """
+    lay = row.layout()
+    if lay is not None:
+        lay.setContentsMargins(36, 9, 16, 9)
+    return row

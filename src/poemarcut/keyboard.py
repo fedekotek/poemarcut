@@ -2,12 +2,13 @@
 
 import contextlib
 import logging
-import platform
+import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from threading import Lock
+from types import ModuleType
 from typing import Any, Literal
 
 import pyautogui
@@ -16,18 +17,20 @@ from pynput.keyboard import Key, KeyCode, Listener
 
 from poemarcut import constants, currency, settings
 from poemarcut.focus import is_poe_game_window
+from poemarcut.hotkeys import key_label, keyorkeycode_from_str
+from poemarcut.i18n import tr
 from poemarcut.item import Item, parse_int_price
-from poemarcut.logic import choose_reprice
-
-# pydirectinput uses Windows-only APIs at import-time; import only on Windows
-pydirectinput: Any | None = None
-if platform.system() == "Windows":
-    try:
-        pydirectinput = __import__("pydirectinput")
-    except ImportError:
-        pydirectinput = None
+from poemarcut.logic import FloorStop, reprice_with
 
 logger = logging.getLogger(__name__)
+
+# pydirectinput uses Windows-only APIs at import time, so it is only imported on Windows.
+pydirectinput: ModuleType | None = None
+if sys.platform == "win32":
+    try:
+        import pydirectinput
+    except ImportError:
+        logger.warning("pydirectinput isn't installed; right clicks fall back to pyautogui, which the game may ignore.")
 
 # Module-level state to persist the last-extracted price/type between
 # `on_release` invocations (the pynput listener calls this function per key
@@ -37,6 +40,8 @@ _state_lock = Lock()
 _last_price: int | None = None
 _last_type: str | None = None
 _last_item_name: str | None = None
+_last_item_text: str | None = None
+ITEM_TEXT_LIMIT = 6000  # characters of copied item text kept for the window's item tooltip
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,7 @@ class HotkeyEvent:
     """Something a hotkey did, for the GUI (recent list, status, pop-up).
 
     Attributes:
-        kind: "copied", "repriced", "warning" or "error".
+        kind: "copied", "repriced", "warning" or "error"; "show_window" asks the GUI to come to the front.
         message: Text to show the user.
         item_name: Name of the item involved, if known.
         old_price: Price before, if known.
@@ -52,11 +57,12 @@ class HotkeyEvent:
         new_price: Price after a reprice.
         new_currency: Currency after a reprice.
         cut_percent: Real value cut by a reprice, in percent.
+        item_text: The item's full text as F1 copied it (shown when its name is hovered in the window).
         at: When it happened (time.time()).
 
     """
 
-    kind: Literal["copied", "repriced", "warning", "error"]
+    kind: Literal["copied", "repriced", "warning", "error", "show_window"]
     message: str
     item_name: str | None = None
     old_price: int | None = None
@@ -64,6 +70,7 @@ class HotkeyEvent:
     new_price: int | None = None
     new_currency: str | None = None
     cut_percent: float | None = None
+    item_text: str | None = None
     at: float = field(default_factory=time.time)
 
 
@@ -72,6 +79,12 @@ _event_callback: Callable[[HotkeyEvent], None] | None = None
 
 # Seconds to wait after sending ctrl+c before reading the copied item text from the clipboard.
 _ITEM_COPY_DELAY = 0.15
+
+# A reprice key (or the developer mode combo key) pressed again within this many seconds of the previous
+# reprice finishing, with no other hotkey in between, is ignored: an accidental double tap must not cut the
+# price twice. Key presses queue on the worker thread, so a double tap's second press runs right after the first.
+REPRICE_REPEAT_GUARD = 0.6
+_last_reprice_done: float | None = None  # monotonic time the last reprice finished; None after any other hotkey
 
 # Cache parsed bindings so we don't re-parse on every key event.
 # Parsed binding format: ('special', Key) | ('char', str) | ('vk', int) | ('scan', int)
@@ -155,26 +168,26 @@ class KeyboardListenerManager:
         self._listener: Listener | None = None
         self._executor: ThreadPoolExecutor | None = None
 
-    def start(  # noqa: C901
+    def start(
         self,
         *,
-        blocking: bool = True,
         on_stop: Callable[[], None] | None = None,
         on_event: Callable[[HotkeyEvent], None] | None = None,
     ) -> Listener | None:
-        """Start and track a `pynput` Listener with the provided parameters.
+        """Start and track a `pynput` Listener on its own thread, stopping one that is already running first.
 
         Args:
-            blocking (bool): Block until the listener exits.
             on_stop (Callable[[], None] | None): Called when the stop key stops the listener.
             on_event (Callable[[HotkeyEvent], None] | None): Called on the worker thread with each hotkey event.
 
         Returns:
-            Listener | None: The started `Listener` when `blocking` is False, otherwise None.
+            Listener | None: The started `Listener`, or None if it couldn't start.
 
         """
         global _event_callback  # noqa: PLW0603
+        self.stop()  # two listeners would run every hotkey twice
         _event_callback = on_event
+        logger.info("Hotkeys on. Right clicks use %s.", "pydirectinput" if pydirectinput is not None else "pyautogui")
         # One worker thread runs the hotkey handlers in order. pynput's listener thread also services
         # the Windows low-level keyboard hook, so slow work there (sleeps, sending keys, network)
         # holds up every key press on the PC, e.g. doubled letters from key auto-repeat.
@@ -220,20 +233,6 @@ class KeyboardListenerManager:
             self._listener = listener
             self._executor = executor
 
-        if blocking:
-            try:
-                with listener:
-                    listener.join()
-            finally:
-                with self._lock:
-                    if self._listener is listener:
-                        self._listener = None
-                    if self._executor is executor:
-                        self._executor = None
-                executor.shutdown(wait=False, cancel_futures=True)
-            return None
-
-        # Non-blocking: start the listener in a separate thread and return it.
         try:
             listener.start()
         except RuntimeError:
@@ -285,24 +284,22 @@ _listener_manager = KeyboardListenerManager()
 
 def start_listener(
     *,
-    blocking: bool = True,
     on_stop: Callable[[], None] | None = None,
     on_event: Callable[[HotkeyEvent], None] | None = None,
 ) -> Listener | None:
-    """Start the keyboard listener.
+    """Start the keyboard listener on its own thread (replacing a running one).
 
     Args:
-        blocking (bool): Whether to block the main thread with the listener. If False, the listener will run in a separate thread.
         on_stop (Callable[[], None] | None): Optional callback invoked when
             the listener stops itself by handling the configured stop key.
         on_event (Callable[[HotkeyEvent], None] | None): Optional callback invoked on the
             hotkey worker thread with each `HotkeyEvent` (copied, repriced, warnings).
 
     Returns:
-        Listener | None: The started Listener when `blocking` is False, otherwise None.
+        Listener | None: The started Listener, or None if it couldn't start.
 
     """
-    return _listener_manager.start(blocking=blocking, on_stop=on_stop, on_event=on_event)
+    return _listener_manager.start(on_stop=on_stop, on_event=on_event)
 
 
 def stop_listener() -> None:
@@ -369,13 +366,29 @@ def _key_name(setting: str) -> str:
         setting (str): KeySettings field, e.g. "copyitem_key".
 
     Returns:
-        str: The key in upper case, or a generic name if settings aren't available.
+        str: The key as the window shows it (see `hotkeys.key_label`), or a generic name if settings aren't available.
 
     """
     try:
-        return str(getattr(settings.settings_manager.settings.keys, setting)).upper()
+        return key_label(str(getattr(settings.settings_manager.settings.keys, setting)))
     except AttributeError:
-        return {"copyitem_key": "F1", "rightclick_key": "F2", "calcprice_key": "F3"}.get(setting, "the key")
+        return {"copyitem_key": "F1", "rightclick_key": "F2", "calcprice_key": "F3"}.get(setting) or tr("the key")
+
+
+def _floor_message(item_name: str | None, floor: str) -> str:
+    """Say that an item is already at the user's price floor.
+
+    Args:
+        item_name (str | None): The item's name, if F1 copied one.
+        floor (str): The floor, e.g. "1 Exalted Orb".
+
+    Returns:
+        str: e.g. "Grim Bane is at your floor (1 Exalted Orb). Vendor it or keep the price."
+
+    """
+    if item_name:
+        return tr("{item} is at your floor ({floor}). Vendor it or keep the price.", item=item_name, floor=floor)
+    return tr("This item is at your floor ({floor}). Vendor it or keep the price.", floor=floor)
 
 
 def _is_price_box_text(text: str) -> bool:
@@ -405,33 +418,37 @@ def _handle_copy_item() -> None:
         None
 
     """
-    global _last_price, _last_type, _last_item_name
+    global _last_price, _last_type, _last_item_name, _last_item_text
     item, text = _copy_hovered_item()
     note = item.note if item is not None else None
     if item is not None and note is not None and note.price is not None and note.currency:
         logger.info("Extracted price '%s' and currency '%s' from hovered item '%s'.", note.price, note.currency, item.name)
+        item_text = text.strip()[:ITEM_TEXT_LIMIT] or None
         with _state_lock:
-            _last_price, _last_type, _last_item_name = note.price, note.currency, item.name
+            _last_price, _last_type, _last_item_name, _last_item_text = note.price, note.currency, item.name, item_text
         _emit(
             HotkeyEvent(
                 kind="copied",
-                message=f"Copied {note.price} {currency_name(note.currency)}",
+                message=tr("Copied {price} {currency}", price=note.price, currency=currency_name(note.currency)),
                 item_name=item.name,
                 old_price=note.price,
                 old_currency=note.currency,
+                item_text=item_text,
             ),
         )
         return
     with _state_lock:
-        _last_price, _last_type, _last_item_name = None, None, None
+        _last_price, _last_type, _last_item_name, _last_item_text = None, None, None, None
     item_name = None
     if _is_price_box_text(text):
-        message = f"{_key_name('copyitem_key')} copied the price box. Press it on the item before opening the price dialog."
+        message = tr("{key} copied the price box. Press it on the item before opening the price dialog.", key=_key_name("copyitem_key"))
     elif item is None:
-        message = f"{_key_name('copyitem_key')} didn't copy an item. Hover the item first, with the price dialog closed."
+        message = tr("{key} didn't copy an item. Hover the item first, with the price dialog closed.", key=_key_name("copyitem_key"))
+    elif item.name:
+        item_name = item.name
+        message = tr("{item} has no price yet. {key} only reads listed items.", item=item.name, key=_key_name("copyitem_key"))
     else:
-        item_name = item.name or None
-        message = f"{item.name or 'This item'} has no price yet. {_key_name('copyitem_key')} only reads listed items."
+        message = tr("This item has no price yet. {key} only reads listed items.", key=_key_name("copyitem_key"))
     logger.warning("%s Clipboard was %r.", message, text[:80])
     _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
 
@@ -479,77 +496,104 @@ def currency_name(currency_id: str | None) -> str:
     return constants.MERCHANT_CURRENCIES.get(currency_id, currency_id)
 
 
-def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: PLR0915
+def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: C901, PLR0911, PLR0912, PLR0915
     """Work out the new price for the open price dialog, paste it and, if needed, switch currency.
+
+    When the price is already at the user's price floor nothing is pasted; a warning says so. With "Only
+    reprice copied items" on (the default), nothing is sent to the game until F1 has read the item.
+
+    Prices come from what `currency.store` holds now (old ones included): this never downloads, so
+    the keys sent after ctrl+c never wait on the network. The controller keeps the prices fresh.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings to price with.
 
     Returns:
         None
 
     """
-    global _last_price, _last_type, _last_item_name
-    logic_settings = settings_manager.settings.logic
-    currency_settings = settings_manager.settings.currency
+    global _last_price, _last_type, _last_item_name, _last_item_text
+    # One settings snapshot for the whole key press (SettingsManager.update replaces the sections, never
+    # edits them), so a change saved while this runs can't mix old and new values.
+    current = settings_manager.settings
+    logic_settings, currency_settings = current.logic, current.currency
     currencies = list(currency_settings.currencies)
+
+    with _state_lock:
+        last_price, last_cur_type, item_name, item_text = _last_price, _last_type, _last_item_name, _last_item_text
+    if last_price is None and logic_settings.require_copy:
+        # Without a copy the item and its currency are unknown: the cut could hit the wrong item and the
+        # history would get a row with no name. Stop before touching the game.
+        message = tr(
+            "Press {copy_key} on the item first, so {reprice_key} knows what it's lowering.",
+            copy_key=_key_name("copyitem_key"),
+            reprice_key=_key_name("calcprice_key"),
+        )
+        logger.info(message)
+        _emit(HotkeyEvent(kind="warning", message=message))
+        return
 
     # Copy the (pre-selected) price in the dialog. Clear the clipboard first so that, if nothing is
     # copied (no dialog open), an old number left on the clipboard isn't mistaken for the price.
     pyperclip.copy("")
     pyautogui.hotkey("ctrl", "c")
     time.sleep(_ITEM_COPY_DELAY)  # give the game time to put the price on the clipboard
-    with _state_lock:
-        last_price, last_cur_type, item_name = _last_price, _last_type, _last_item_name
 
     try:
         raw_clip = pyperclip.paste()
         try:
             copied_price = parse_int_price(raw_clip)
         except ValueError:
-            message = f"No price to lower. Open the price dialog ({_key_name('rightclick_key')}) first."
+            message = tr("No price to lower. Open the price dialog ({key}) first.", key=_key_name("rightclick_key"))
             logger.warning("%s Clipboard was '%s'.", message, raw_clip)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
 
         if last_price is not None and last_price != copied_price:
-            message = f"Price box says {copied_price}, but {_key_name('copyitem_key')} copied {last_price}. Copy this item first."
+            message = tr(
+                "Price box says {box}, but {key} copied {copied}. Copy this item first.", box=copied_price, key=_key_name("copyitem_key"), copied=last_price
+            )
             logger.warning(message)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
 
         if copied_price < 1:
-            logger.error("Parsed price is less than 1 (%d). Aborting price calculation.", copied_price)
+            message = tr("Price box says 0, so there's nothing to lower.")
+            logger.warning("%s Clipboard was '%s'.", message, raw_clip)
+            _emit(HotkeyEvent(kind="error", message=message, item_name=item_name))
             return
 
-        def _get_rate(*, from_currency: str, to_currency: str) -> float:
-            return currency.get_exchange_rate(
-                currency_settings.active_league,
-                from_currency,
-                to_currency,
-                autoupdate=currency_settings.autoupdate,
-            )
-
+        # One price snapshot, never downloaded here (see the docstring). Without any prices, conversions and
+        # amounts in another currency are skipped and the price can still be cut in its own currency.
+        prices = currency.cached_prices(currency_settings.active_league)
         # The currency is never guessed: the dropdown moves relative to the current currency,
         # so a wrong guess would select the wrong currency. Unknown currencies are only discounted in place.
         known_currency = last_cur_type if last_cur_type in currencies else None
-        reprice = choose_reprice(
-            price=copied_price,
-            currency=known_currency,
-            currencies=currencies,
-            discount_percent=logic_settings.discount_percent,
-            max_actual_discount=logic_settings.max_actual_discount,
-            switch_currency_above=logic_settings.switch_currency_above,
-            minimum_discount=logic_settings.minimum_discount,
-            minimum_discount_currency=logic_settings.minimum_discount_currency,
-            price_endings=logic_settings.price_endings,
-            get_exchange_rate=_get_rate,
-        )
+        # The same call the window's previews make (Controller.preview_outcome).
+        reprice = reprice_with(logic_settings, price=copied_price, currency=last_cur_type, currencies=currencies, rate=prices.rate)
+        if isinstance(reprice, FloorStop):
+            message = _floor_message(item_name, f"{reprice.floor} {currency_name(reprice.currency)}")
+            logger.info("%s Price box was %d %s.", message, copied_price, last_cur_type)
+            _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
+            return
         if reprice is None:
             if copied_price == 1 and last_cur_type is None:
-                message = f"Can't lower a price of 1 without its currency. Press {_key_name('copyitem_key')} on the item before {_key_name('rightclick_key')}."
+                message = tr(
+                    "Can't lower a price of 1 without its currency. Press {copy_key} on the item before {open_key}.",
+                    copy_key=_key_name("copyitem_key"),
+                    open_key=_key_name("rightclick_key"),
+                )
             elif copied_price == 1 and known_currency is None:
-                message = f"{currency_name(last_cur_type)} isn't in your currency list, so 1 can't be converted."
+                message = tr("{currency} isn't in your currency list, so 1 can't be converted.", currency=currency_name(last_cur_type))
+            elif known_currency is not None and not prices.has_prices:
+                message = tr(
+                    "Can't lower {price} {currency} yet: no currency prices. Refresh prices in PoEMarcut.",
+                    price=copied_price,
+                    currency=currency_name(last_cur_type),
+                )
             else:
-                cur_text = f" {currency_name(last_cur_type)}" if last_cur_type else ""
-                message = f"Can't lower {copied_price}{cur_text} within your {logic_settings.max_actual_discount}% largest cut."
+                amount = f"{copied_price} {currency_name(last_cur_type)}" if last_cur_type else str(copied_price)
+                message = tr("Can't lower {price} within your {cut}% largest cut.", price=amount, cut=logic_settings.max_actual_discount)
             logger.info(message)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
@@ -571,7 +615,7 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
             _emit(
                 HotkeyEvent(
                     kind="warning",
-                    message=f"Pasted {reprice.price}, but couldn't pick {currency_name(new_currency)} in the dropdown.",
+                    message=tr("Pasted {price}, but couldn't pick {currency} in the dropdown.", price=reprice.price, currency=currency_name(new_currency)),
                     item_name=item_name,
                 ),
             )
@@ -593,18 +637,189 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
                 new_price=reprice.price,
                 new_currency=new_cur,
                 cut_percent=reprice.cut_percent,
+                item_text=item_text,
             ),
         )
     finally:
         # The remembered price was used (or doesn't match); it's no longer valid.
         with _state_lock:
-            _last_price, _last_type, _last_item_name = None, None, None
+            _last_price, _last_type, _last_item_name, _last_item_text = None, None, None, None
 
 
-def on_release(  # noqa: C901, PLR0912
+def _right_click() -> None:
+    """Right-click the hovered item to open its price dialog.
+
+    Returns:
+        None
+
+    """
+    logger.info("Opening the price dialog with a right click.")
+    # pydirectinput because pyautogui's right click doesn't register in the game on Windows
+    if pydirectinput is not None:
+        pydirectinput.rightClick()
+    else:
+        pyautogui.rightClick()
+
+
+def _handle_dev_combo(settings_manager: settings.SettingsManager) -> None:
+    """Developer mode: copy the item, open its price dialog and reprice it in one key press.
+
+    This does three game actions and reads the clipboard twice in one press, which GGG's
+    third-party policy doesn't allow. It only runs when the user turned developer mode on
+    (off by default, behind a warning); the normal keys stay one action each.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings, passed on to the reprice step.
+
+    Returns:
+        None
+
+    """
+    logger.warning("Developer mode one-key reprice: copy, open and reprice in one press.")
+    _handle_copy_item()
+    with _state_lock:
+        copied = _last_price is not None
+    if not copied:
+        return  # the copy step already told the user what went wrong; don't right-click blindly
+    _right_click()
+    time.sleep(settings_manager.settings.logic.combo_open_delay)  # let the price dialog open
+    _handle_calc_price(settings_manager)
+
+
+def _now() -> float:
+    """Return the time for the double-press guard (tests replace this to move the clock).
+
+    Returns:
+        float: Seconds from `time.monotonic`.
+
+    """
+    return time.monotonic()
+
+
+def reset_repeat_guard() -> None:
+    """Forget the last reprice, so the next reprice key press always runs (any other hotkey does this).
+
+    Returns:
+        None
+
+    """
+    global _last_reprice_done  # noqa: PLW0603
+    with _state_lock:
+        _last_reprice_done = None
+
+
+def _guarded_reprice(name: str, handler: Callable[[], None]) -> None:
+    """Run a reprice key's handler, unless it's the second press of an accidental double tap.
+
+    Args:
+        name (str): KeySettings field of the pressed key, for the log.
+        handler (Callable[[], None]): The key's handler.
+
+    Returns:
+        None
+
+    """
+    global _last_reprice_done  # noqa: PLW0603
+    with _state_lock:
+        done = _last_reprice_done
+    since = _now() - done if done is not None else None
+    if since is not None and since < REPRICE_REPEAT_GUARD:
+        logger.info("Ignored %s: pressed %.2f s after the previous reprice finished (double tap).", _key_name(name), since)
+        return
+    try:
+        handler()
+    finally:
+        with _state_lock:
+            _last_reprice_done = _now()
+
+
+def _show_window() -> None:
+    """Ask the GUI to bring the PoEMarcut window to the front. Not a game action, so it works anywhere.
+
+    Returns:
+        None
+
+    """
+    logger.info("Show window key pressed.")
+    _emit(HotkeyEvent(kind="show_window", message="Show PoEMarcut"))
+
+
+def _current_bindings(settings_manager: settings.SettingsManager) -> dict[str, tuple[str, Any]] | None:
+    """Return the parsed hotkey bindings, re-parsing only after the settings changed. Unset keys are left out.
+
+    Args:
+        settings_manager (settings.SettingsManager): Settings to read the keys from.
+
+    Returns:
+        dict[str, tuple[str, Any]] | None: KeySettings field -> parsed binding, or None if the keys can't be read.
+
+    """
+    try:
+        key_strs: dict[str, str] = settings_manager.settings.keys.model_dump()
+    except (AttributeError, TypeError, ValueError):
+        logger.exception("Failed to read key strings from settings.")
+        return None
+
+    with _parsed_keys_lock:
+        if _cached_key_strs != key_strs:
+            _parsed_keys.clear()
+            for k, v in key_strs.items():
+                if not v or not isinstance(v, str):
+                    continue  # an optional key that isn't set (e.g. show_window_key), or not a key setting
+                try:
+                    _parsed_keys[k] = keyorkeycode_from_str(key_str=v)
+                except ValueError:
+                    logger.exception("Invalid hotkey binding '%s' for key '%s'; skipping.", v, k)
+            _cached_key_strs.clear()
+            _cached_key_strs.update(key_strs)
+        return dict(_parsed_keys)
+
+
+def _dispatch(pressed: set[str], settings_manager: settings.SettingsManager) -> bool:
+    """Run the hotkey that was pressed, with PoE2 the active window. Each key does one thing.
+
+    Args:
+        pressed (set[str]): KeySettings fields bound to the released key (normally one).
+        settings_manager (settings.SettingsManager): Settings, passed on to the handlers.
+
+    Returns:
+        bool: True to continue listening, False to stop (the stop key).
+
+    """
+    if "copyitem_key" in pressed:
+        reset_repeat_guard()  # another hotkey in between: the next reprice press isn't a double tap
+        _handle_copy_item()
+    elif "rightclick_key" in pressed:
+        reset_repeat_guard()
+        # Only right-click here: GGG's macro rules allow one game interaction per key press,
+        # so copying the item (copyitem_key) stays a separate hotkey.
+        _right_click()
+    elif "calcprice_key" in pressed:
+        _guarded_reprice("calcprice_key", lambda: _handle_calc_price(settings_manager))
+    elif "combo_key" in pressed:
+        if settings_manager.settings.logic.dev_mode:
+            _guarded_reprice("combo_key", lambda: _handle_dev_combo(settings_manager))
+        else:
+            logger.debug("One-key reprice pressed while developer mode is off; ignored.")
+    elif "enter_key" in pressed:
+        reset_repeat_guard()
+        if not settings_manager.settings.logic.enter_after_calcprice:
+            pyautogui.press("enter")
+    elif "stop_key" in pressed:
+        logger.info("Stop key pressed, stopping listener.")
+        return False
+    elif "show_window_key" in pressed:
+        _show_window()
+    return True
+
+
+def on_release(
     key: Key | KeyCode | None,
 ) -> bool:
-    """Handle pynput key release events.
+    """Handle pynput key release events (on the hotkey worker thread).
+
+    The key is matched against the hotkeys first: any other key (typing in chat, in another
+    program) returns at once, without looking at which window is active.
 
     Args:
         key (Key | KeyCode | None): The released key.
@@ -616,97 +831,26 @@ def on_release(  # noqa: C901, PLR0912
     if key is None or not isinstance(key, (Key, KeyCode)):
         return True
 
-    if not is_poe_game_window():
-        return True
-
     try:
         settings_manager: settings.SettingsManager = settings.settings_manager
-        try:
-            key_strs: dict[str, str] = settings_manager.settings.keys.model_dump()
-        except (AttributeError, TypeError, ValueError):
-            logger.exception("Failed to read key strings from settings.")
+        bindings = _current_bindings(settings_manager)
+        if bindings is None:
+            return True
+        pressed = {name for name, binding in bindings.items() if binding_matches(event_key=key, binding=binding)}
+        if not pressed:
+            return True  # not a hotkey
+
+        if not is_poe_game_window():
+            # Only the show window key works outside the game: it doesn't touch the game.
+            if "show_window_key" in pressed:
+                _show_window()
             return True
 
-        with _parsed_keys_lock:
-            if _cached_key_strs != key_strs:
-                _parsed_keys.clear()
-                for k, v in key_strs.items():
-                    try:
-                        _parsed_keys[k] = keyorkeycode_from_str(key_str=v)
-                    except ValueError:
-                        logger.exception("Invalid hotkey binding '%s' for key '%s'; skipping.", v, k)
-                _cached_key_strs.clear()
-                _cached_key_strs.update(key_strs)
-            bindings = dict(_parsed_keys)
-
-        def _pressed(name: str) -> bool:
-            binding = bindings.get(name)
-            return binding is not None and binding_matches(event_key=key, binding=binding)
-
-        if _pressed("copyitem_key"):
-            _handle_copy_item()
-        elif _pressed("rightclick_key"):
-            # Only right-click here: GGG's macro rules allow one game interaction per key press,
-            # so copying the item (copyitem_key) stays a separate hotkey.
-            logger.info("Opening the price dialog with a right click.")
-            # pydirectinput because pyautogui's right click doesn't register in the game on Windows
-            if platform.system() == "Windows" and pydirectinput is not None:
-                pydirectinput.rightClick()
-            else:
-                pyautogui.rightClick()
-        elif _pressed("calcprice_key"):
-            _handle_calc_price(settings_manager)
-        elif _pressed("enter_key"):
-            if not settings_manager.settings.logic.enter_after_calcprice:
-                pyautogui.press("enter")
-        elif _pressed("stop_key"):
-            logger.info("Stop key pressed, stopping listener.")
-            return False
-    except (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
+        return _dispatch(pressed, settings_manager)
+    except pyautogui.FailSafeException:
+        logger.exception("pyautogui's fail-safe stopped a hotkey: the mouse was in a corner of the screen.")
+        _emit(HotkeyEvent(kind="error", message=tr("Stopped: the mouse was in a corner of the screen. Move it away and press the key again.")))
+    except Exception:  # any failure must reach the user as a pop-up, and never stop the hotkeys
         logger.exception("Error handling key release event.")
-        _emit(HotkeyEvent(kind="error", message="Something went wrong. Details are in poemarcut.log (About tab, Open folder)."))
+        _emit(HotkeyEvent(kind="error", message=tr("Something went wrong. Details are in poemarcut.log (About tab, Open folder).")))
     return True
-
-
-def keyorkeycode_from_str(key_str: str) -> tuple[str, Any]:
-    """Convert a string representation of a key to a pynput Key or KeyCode.
-
-    This is unfortunately necessary because pynput does not provide the from_char method for both.
-
-    Args:
-        key_str (str): The string representation of the key, e.g. 'f3', 'a', etc.
-
-    Returns:
-        Key | KeyCode: The corresponding Key or KeyCode object.
-
-    """
-    key_str = key_str.strip()
-    # Support vk:<int> and scan:<int> formats for layout-independent bindings
-    if key_str.startswith("vk:"):
-        try:
-            return ("vk", int(key_str.split(":", 1)[1]))
-        except (ValueError, TypeError) as e:
-            msg = f"Invalid vk binding: {key_str}"
-            raise ValueError(msg) from e
-    if key_str.startswith("scan:"):
-        try:
-            return ("scan", int(key_str.split(":", 1)[1]))
-        except (ValueError, TypeError) as e:
-            msg = f"Invalid scan binding: {key_str}"
-            raise ValueError(msg) from e
-
-    # Check if it's a special key in the Key enum
-    try:
-        special_key = getattr(Key, key_str.lower(), None)
-        if special_key is not None:
-            return ("special", special_key)
-    except AttributeError as e:
-        msg = f"Invalid key string: {key_str}"
-        raise ValueError(msg) from e
-
-    # Otherwise, treat it as a regular character key
-    if len(key_str) != 1:
-        msg = f"Invalid key string: {key_str}"
-        raise ValueError(msg)
-    # store char bindings as ('char', <single-char>)
-    return ("char", key_str)

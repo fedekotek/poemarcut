@@ -6,19 +6,23 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
-from PyQt6.QtGui import QFont, QPainter, QPaintEvent
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QFont, QMouseEvent, QPainter, QPaintEvent
 from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QSizePolicy, QWidget
 
 from poemarcut.history import STUCK_AFTER, STUCK_DAYS, Entry, day_label
+from poemarcut.i18n import tr, trn
 from poemarcut.keyboard import currency_name
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import fmt_age, short_name
 from poemarcut.ui.pages import Page
 from poemarcut.ui.stats import (
+    RowHit,
+    RowHover,
     StatsRow,
     compact,
+    draw_entry_row,
     draw_reprice,
     draw_right_meta,
     history_tiles,
@@ -26,6 +30,7 @@ from poemarcut.ui.stats import (
     separator,
 )
 from poemarcut.ui.theme import AMBER, INK, INK2, INK3, font, hline
+from poemarcut.ui.week_view import WeekView
 from poemarcut.ui.widgets import Label, button
 
 logger = logging.getLogger(__name__)
@@ -115,8 +120,79 @@ class HistoryList(QWidget):
         self.rows: list[Row] = []
         self.shown = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.hover = RowHover(self, self._row_at, controller.remove_entry)
         controller.icons.icon_ready.connect(lambda _id: self.update())
         self.rebuild()
+
+    def _row_at(self, pos: QPointF) -> RowHit | None:
+        """Return the reprice row under a point.
+
+        Args:
+            pos (QPointF): Point.
+
+        Returns:
+            RowHit | None: The row's box, its reprice and True (every row can be removed); None over a day header.
+
+        """
+        if not self.rows:
+            return None
+        i = bisect.bisect_right(self._tops, pos.y()) - 1
+        if i < 0:
+            return None
+        row = self.rows[i]
+        if row.entry is None or pos.y() > row.top + row.height:
+            return None
+        return QRectF(0, row.top, self.width(), row.height), row.entry, True
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Follow the mouse over the rows.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None:
+            self.hover.move(event.position())
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Remove a row with its remove button.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.hover.press(event.position())
+
+    def leaveEvent(self, _event: object) -> None:  # noqa: N802
+        """Clear the row hover.
+
+        Args:
+            _event (object): Leave event.
+
+        Returns:
+            None
+
+        """
+        self.hover.leave()
+
+    def hideEvent(self, _event: object) -> None:  # noqa: N802
+        """Hide the item tooltip with the page.
+
+        Args:
+            _event (object): Hide event.
+
+        Returns:
+            None
+
+        """
+        self.hover.leave()
 
     def set_query(self, text: str) -> None:
         """Filter by search text.
@@ -176,9 +252,9 @@ class HistoryList(QWidget):
         theme.panel(p, QRectF(self.rect()))
         if not self.rows:
             if self.query:
-                msg = f"Nothing matches “{self.query}”."
+                msg = tr("Nothing matches “{query}”.", query=self.query)
             else:
-                msg = f"No reprices yet. Every price {self.c.key('calcprice_key')} lowers is saved here."
+                msg = tr("No reprices yet. Every price {key} lowers is saved here.", key=self.c.key("calcprice_key"))
             theme.text(p, 16, 43, msg, font(12.5), INK3)
             p.end()
             return
@@ -193,16 +269,14 @@ class HistoryList(QWidget):
                     hline(p, 16, w - 16, row.top + 2)
                 base = row.top + 24
                 theme.text(p, 16, base, day_label(row.day, today), font(12, QFont.Weight.Medium), INK2)
-                noun = "reprice" if row.count == 1 else "reprices"
-                theme.text(p, w - 16, base, f"{compact(row.count)} {noun}", font(11.5, tnum=True), INK3, "r")
+                count = trn("{count} reprice", "{count} reprices", row.count, count=compact(row.count))
+                theme.text(p, w - 16, base, count, font(11.5, tnum=True), INK3, "r")
                 continue
             e = row.entry
             if e is None:
                 continue
-            cy = row.top + row.height / 2
-            theme.text(p, 16, cy + 4.5, datetime.fromtimestamp(e.at).strftime("%H:%M"), font(12, tnum=True), INK3)  # noqa: DTZ006
-            left = draw_right_meta(p, w - 16, cy, e.item_name, "", name_w=min(260.0, w * 0.34))
-            draw_reprice(p, self.c.icons, 64, cy, left, e)
+            when = datetime.fromtimestamp(e.at).strftime("%H:%M")  # noqa: DTZ006
+            draw_entry_row(p, self.c.icons, w, row.top, row.height, e, when, removable=True, hovered=self.hover.part_for(e))
         p.end()
 
 
@@ -257,8 +331,10 @@ class StuckView(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
         theme.panel(p, QRectF(self.rect()))
-        theme.text(p, 16, 25, "Repriced most", font(13, QFont.Weight.Medium), INK)
-        hint = f"Lowered {STUCK_AFTER}+ times in the last {STUCK_DAYS} days. If they still don't sell, try a bigger cut or vendor them."
+        theme.text(p, 16, 25, tr("Repriced most"), font(13, QFont.Weight.Medium), INK)
+        hint = tr(
+            "Lowered {times}+ times in the last {days} days. If they still don't sell, try a bigger cut or vendor them.", times=STUCK_AFTER, days=STUCK_DAYS
+        )
         p.setFont(font(12))
         theme.text(p, 16, 42, p.fontMetrics().elidedText(hint, Qt.TextElideMode.ElideRight, max(0, w - 32)), font(12), INK3)
         hline(p, 16, w, self.HEAD_H)
@@ -290,12 +366,12 @@ class HistoryPage(Page):
             None
 
         """
-        super().__init__("History", "")
+        super().__init__(tr("History"), "")
         self.c = controller
         self._show_keys()
-        self.export_button = button("Export CSV", on_click=self._export)
-        self.export_button.setToolTip("Save the whole history as a spreadsheet file")
-        self.clear_button = button("Clear history", on_click=self._clear)
+        self.export_button = button(tr("Export CSV"), on_click=self._export)
+        self.export_button.setToolTip(tr("Save the whole history as a spreadsheet file"))
+        self.clear_button = button(tr("Clear history"), on_click=self._clear)
         self.header.addWidget(self.export_button, 0, Qt.AlignmentFlag.AlignTop)
         self.header.addWidget(self.clear_button, 0, Qt.AlignmentFlag.AlignTop)
         self._confirm = QTimer(self)  # resets the two-click "Clear history" button; display only
@@ -304,6 +380,7 @@ class HistoryPage(Page):
         self._confirm.timeout.connect(self._reset_clear)
 
         self.stats = self.add(StatsRow(lambda: history_tiles(controller.history.stats(), controller.history.session_start)))
+        self.week = self.add(WeekView(controller))
         self.stuck = self.add(StuckView(controller))
 
         bar = QWidget()
@@ -311,7 +388,7 @@ class HistoryPage(Page):
         lay.setContentsMargins(0, 4, 0, 0)
         lay.setSpacing(12)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search items, currencies or prices")
+        self.search.setPlaceholderText(tr("Search items, currencies or prices"))
         self.search.setClearButtonEnabled(True)
         self.search.setFont(font(12.5))
         self.search.setMaximumWidth(320)
@@ -335,7 +412,7 @@ class HistoryPage(Page):
             None
 
         """
-        self.subtitle.setText(f"Every price {self.c.key('calcprice_key')} lowered, saved on this PC.")
+        self.subtitle.setText(tr("Every price {key} lowered, saved on this PC.", key=self.c.key("calcprice_key")))
 
     def _on_setting_changed(self, field: str, _value: object) -> None:
         """Rename the reprice key when the hotkeys change.
@@ -360,6 +437,7 @@ class HistoryPage(Page):
 
         """
         self.list.rebuild()
+        self.week.refresh()
         self.stuck.refresh()
         self.stats.update()
         self._update_count()
@@ -388,9 +466,9 @@ class HistoryPage(Page):
         """
         total = len(self.c.history.entries)
         if self.list.query:
-            self.count.setText(f"{compact(self.list.shown)} of {compact(total)}")
+            self.count.setText(tr("{shown} of {total}", shown=compact(self.list.shown), total=compact(total)))
         else:
-            self.count.setText(f"{compact(total)} reprice{'s' if total != 1 else ''}")
+            self.count.setText(trn("{count} reprice", "{count} reprices", total, count=compact(total)))
 
     def _export(self) -> None:
         """Ask where to save and export the history as CSV.
@@ -400,14 +478,14 @@ class HistoryPage(Page):
 
         """
         default = str(Path.home() / f"poemarcut-history-{datetime.now().strftime('%Y-%m-%d')}.csv")  # noqa: DTZ005
-        path, _filter = QFileDialog.getSaveFileName(self, "Export history", default, "CSV files (*.csv)")
+        path, _filter = QFileDialog.getSaveFileName(self, tr("Export history"), default, f"{tr('CSV files')} (*.csv)")
         if not path:
             return
         try:
             self.c.export_history(Path(path))
         except OSError:
             logger.exception("Couldn't export history to %s.", path)
-            self.count.setText("Couldn't save the file.")
+            self.count.setText(tr("Couldn't save the file."))
 
     def _clear(self) -> None:
         """Clear the history on a second click within a few seconds.
@@ -417,7 +495,7 @@ class HistoryPage(Page):
 
         """
         if not self._confirm.isActive():
-            self.clear_button.setText("Click again to clear")
+            self.clear_button.setText(tr("Click again to clear"))
             self._confirm.start()
             return
         self._confirm.stop()
@@ -431,4 +509,4 @@ class HistoryPage(Page):
             None
 
         """
-        self.clear_button.setText("Clear history")
+        self.clear_button.setText(tr("Clear history"))

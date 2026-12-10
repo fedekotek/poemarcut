@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from poemarcut import paths
+from poemarcut.i18n import N_, tr
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,13 @@ MAX_ENTRIES = 20000  # older entries are dropped when the file is compacted
 STUCK_AFTER = 3  # an item repriced this many times probably isn't selling
 STUCK_DAYS = 7  # only recent reprices count: an item that sold weeks ago isn't stuck
 SPARK_DAYS = 14
+WEEK_DAYS = 7  # the History page's "This week": today and the 6 days before
 MIN_TIME = 946684800.0  # 2000-01-01; saved times outside this range are treated as corrupt
 MAX_TIME = 4102444800.0  # 2100-01-01
+# Day and month names in the UI's language (strftime would follow the C locale, so always English).
+MONTHS = (N_("Jan"), N_("Feb"), N_("Mar"), N_("Apr"), N_("May"), N_("Jun"), N_("Jul"), N_("Aug"), N_("Sep"), N_("Oct"), N_("Nov"), N_("Dec"))
+WEEKDAYS = (N_("Mon"), N_("Tue"), N_("Wed"), N_("Thu"), N_("Fri"), N_("Sat"), N_("Sun"))  # datetime.weekday() order
+WEEKDAY_NAMES = (N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday"), N_("Sunday"))
 
 
 def _text(value: object) -> str | None:
@@ -73,6 +79,7 @@ class Entry:
         league: League whose prices were used.
         old_value: Old price in the league's primary currency (usually divines), if known.
         new_value: New price in the primary currency, if known.
+        item_text: The item's full text as F1 copied it, if known.
 
     """
 
@@ -86,6 +93,7 @@ class Entry:
     league: str = ""
     old_value: float | None = None
     new_value: float | None = None
+    item_text: str | None = None
 
     @property
     def kind(self) -> str:
@@ -106,6 +114,18 @@ class Entry:
 
         """
         return self.old_currency is not None and self.new_currency is not None and self.old_currency != self.new_currency
+
+    @property
+    def value_cut(self) -> float:
+        """Value given up by the reprice, in the primary currency at the prices of that moment.
+
+        Returns:
+            float: Old value minus new value (never negative), or 0 when either value is unknown.
+
+        """
+        if self.old_value is None or self.new_value is None:
+            return 0.0
+        return max(0.0, self.old_value - self.new_value)
 
     @classmethod
     def from_dict(cls, data: dict) -> "Entry | None":
@@ -133,6 +153,7 @@ class Entry:
                 league=str(data.get("league") or ""),
                 old_value=_finite(data.get("old_value")),
                 new_value=_finite(data.get("new_value")),
+                item_text=_text(data.get("item_text")),
             )
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
@@ -151,6 +172,7 @@ class Stats:
         switched: Reprices that moved to another currency, this session.
         per_day: Reprices per day for the last `SPARK_DAYS` days, oldest first, today last.
         value_cut_today: Value given up today, in the primary currency (usually divines).
+        value_cut_session: Value given up this session, in the primary currency.
         first_at: Time of the oldest saved reprice, or None.
         stuck: Items repriced `STUCK_AFTER`+ times in the last `STUCK_DAYS` days, most first: (name, count, latest entry).
 
@@ -164,8 +186,73 @@ class Stats:
     switched: int = 0
     per_day: tuple[int, ...] = ()
     value_cut_today: float = 0.0
+    value_cut_session: float = 0.0
     first_at: float | None = None
     stuck: tuple[tuple[str, int, Entry], ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class Day:
+    """Reprices on one local day.
+
+    Attributes:
+        day: The day.
+        reprices: Number of reprices.
+        value_cut: Value given up, in the primary currency (usually divines) at the prices of each reprice.
+
+    """
+
+    day: date
+    reprices: int = 0
+    value_cut: float = 0.0
+
+
+@dataclass(frozen=True)
+class Week:
+    """The last `WEEK_DAYS` days of reprices, for the History page's "This week".
+
+    Attributes:
+        days: One per day, oldest first, today last; days without reprices are included.
+        currencies: Listing currency (before the cut) and its number of reprices, most first.
+            Reprices whose currency is unknown (F1 wasn't used) aren't counted here.
+
+    """
+
+    days: tuple[Day, ...]
+    currencies: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def reprices(self) -> int:
+        """Total reprices in the week.
+
+        Returns:
+            int: Number of reprices.
+
+        """
+        return sum(d.reprices for d in self.days)
+
+    @property
+    def value_cut(self) -> float:
+        """Total value given up in the week.
+
+        Returns:
+            float: Value in the primary currency.
+
+        """
+        return sum(d.value_cut for d in self.days)
+
+    def share(self, count: int) -> float:
+        """Return a count as a share of the week's reprices.
+
+        Args:
+            count (int): Number of reprices, e.g. one currency's.
+
+        Returns:
+            float: Share between 0 and 1 (0 for an empty week).
+
+        """
+        total = self.reprices
+        return count / total if total else 0.0
 
 
 class History:
@@ -234,18 +321,66 @@ class History:
             self.entries = self.entries[-MAX_ENTRIES:]
             self._rewrite()
 
+    def times_lowered(self, item_name: str | None, league: str | None = None) -> int:
+        """Count the saved reprices of an item (by name), in one league or all of them.
+
+        Args:
+            item_name (str | None): Item name, as F1 copied it.
+            league (str | None): Only count reprices in this league; None for every league.
+
+        Returns:
+            int: Number of reprices, 0 when the name is unknown.
+
+        """
+        if not item_name:
+            return 0
+        return sum(1 for e in self.entries if e.item_name == item_name and (league is None or e.league == league))
+
+    def last_lowered(self, item_name: str | None, league: str | None = None) -> float | None:
+        """Return when an item (by name) was last repriced, in one league or any of them.
+
+        Args:
+            item_name (str | None): Item name, as F1 copied it.
+            league (str | None): Only look at reprices in this league; None for every league.
+
+        Returns:
+            float | None: Unix time of the latest reprice, or None if it was never lowered or the name is unknown.
+
+        """
+        if not item_name:
+            return None
+        return next((e.at for e in reversed(self.entries) if e.item_name == item_name and (league is None or e.league == league)), None)
+
     def _rewrite(self) -> None:
-        """Write all entries to the file again (after dropping old ones).
+        """Write all entries to the file again (after dropping old ones), atomically so a crash can't lose them.
 
         Returns:
             None
 
         """
         try:
-            with self.path.open("w", encoding="utf-8") as f:
-                f.writelines(json.dumps(asdict(e)) + "\n" for e in self.entries)
+            paths.write_text_atomic(self.path, "".join(json.dumps(asdict(e)) + "\n" for e in self.entries))
         except OSError:
-            logger.exception("Could not compact the reprice history %s", self.path)
+            logger.exception("Could not save the reprice history %s", self.path)
+
+    def remove(self, entry: Entry) -> bool:
+        """Delete one reprice and save the rest.
+
+        Args:
+            entry (Entry): The reprice to delete (an entry from `entries`, or an equal one).
+
+        Returns:
+            bool: True if it was found and deleted.
+
+        """
+        index = next((i for i, e in enumerate(self.entries) if e is entry), None)
+        if index is None:
+            index = next((i for i, e in enumerate(self.entries) if e == entry), None)
+        if index is None:
+            return False
+        del self.entries[index]
+        self._rewrite()
+        return True
 
     def clear(self) -> None:
         """Delete the saved history.
@@ -326,14 +461,15 @@ class History:
             day = datetime.fromtimestamp(e.at).date()  # noqa: DTZ006
             if day in per_day:
                 per_day[day] += 1
-            if day == today and e.old_value is not None and e.new_value is not None:
-                value_cut_today += max(0.0, e.old_value - e.new_value)
+            if day == today:
+                value_cut_today += e.value_cut
             if e.item_name and e.at >= stuck_since:
                 names[e.item_name] += 1
                 latest[e.item_name] = e
         cuts = [e.cut_percent for e in (session or self.entries)]
         scope = "session" if session else ("all" if cuts else "")
         stuck = tuple((name, count, latest[name]) for name, count in names.most_common() if count >= STUCK_AFTER)
+        value_cut_session = sum(max(0.0, e.old_value - e.new_value) for e in session if e.old_value is not None and e.new_value is not None)
         return Stats(
             session=len(session),
             today=per_day[today],
@@ -343,9 +479,68 @@ class History:
             switched=sum(1 for e in session if e.switched_currency),
             per_day=tuple(per_day.values()),
             value_cut_today=value_cut_today,
+            value_cut_session=value_cut_session,
             first_at=self.entries[0].at if self.entries else None,
             stuck=stuck,
         )
+
+    def week(self, now: float | None = None, league: str | None = None) -> Week:
+        """Sum up the last `WEEK_DAYS` days: reprices and value given up per day, and the currencies cut most.
+
+        Args:
+            now (float | None): Current Unix time; defaults to the clock.
+            league (str | None): Only count reprices in this league; None for every league.
+
+        Returns:
+            Week: Per-day totals (today last) and listing currencies, most reprices first.
+
+        """
+        now = time.time() if now is None else now
+        today = datetime.fromtimestamp(now).date()  # noqa: DTZ006
+        first_day = today - timedelta(days=WEEK_DAYS - 1)
+        counts = dict.fromkeys((first_day + timedelta(days=i) for i in range(WEEK_DAYS)), 0)
+        values = dict.fromkeys(counts, 0.0)
+        currencies: Counter[str] = Counter()
+        for e in self.entries:
+            if league is not None and e.league != league:
+                continue
+            day = datetime.fromtimestamp(e.at).date()  # noqa: DTZ006
+            if day not in counts:
+                continue
+            counts[day] += 1
+            values[day] += e.value_cut
+            if e.old_currency:
+                currencies[e.old_currency] += 1
+        return Week(
+            days=tuple(Day(d, counts[d], values[d]) for d in counts),
+            currencies=tuple(sorted(currencies.items(), key=lambda kv: (-kv[1], kv[0]))),
+        )
+
+
+def short_month(day: date) -> str:
+    """Return a date's short month name in the UI's language.
+
+    Args:
+        day (date): The date.
+
+    Returns:
+        str: e.g. "Dec" ("dic" in Spanish).
+
+    """
+    return tr(MONTHS[day.month - 1])
+
+
+def short_weekday(day: date) -> str:
+    """Return a date's short weekday name in the UI's language.
+
+    Args:
+        day (date): The date.
+
+    Returns:
+        str: e.g. "Mon" ("lun" in Spanish).
+
+    """
+    return tr(WEEKDAYS[day.weekday()])
 
 
 def day_label(day: date, today: date) -> str:
@@ -360,11 +555,11 @@ def day_label(day: date, today: date) -> str:
 
     """
     if day == today:
-        return "Today"
+        return tr("Today")
     if day == today - timedelta(days=1):
-        return "Yesterday"
+        return tr("Yesterday")
     if today - day < timedelta(days=7):
-        return day.strftime("%A")
+        return tr(WEEKDAY_NAMES[day.weekday()])
     if day.year == today.year:
-        return f"{day.strftime('%a')} {day.day} {day.strftime('%b')}"
-    return f"{day.day} {day.strftime('%b %Y')}"
+        return f"{short_weekday(day)} {day.day} {short_month(day)}"
+    return f"{day.day} {short_month(day)} {day.year}"

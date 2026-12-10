@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 from PyQt6.QtWidgets import QApplication
 
-from poemarcut import currency, settings, update
+from poemarcut import currency, logic, settings, update
 from poemarcut.history import History
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui.controller import Controller, refresh_message
+from poemarcut.ui.pages import LadderView
 from poemarcut.ui.window import SHADOW, MainWindow
 
 OVERVIEW = {
@@ -69,7 +70,7 @@ def test_ladder_is_sorted_by_value_and_previews_f3(window: MainWindow) -> None:
 
 
 def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
-    page = window.pages[0]
+    page = window.overview
     page.try_currency.set_currencies(window.c.ladder(), "chaos")
     page.try_price.setValue(100)
 
@@ -77,7 +78,7 @@ def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
 
 
 def test_pricing_page_saves_settings(window: MainWindow) -> None:
-    page = window.pages[2]
+    page = window.pricing
     page.discount.setValue(15)
     page.endings.set_value("charm")
     page.endings.changed.emit("charm")
@@ -89,7 +90,7 @@ def test_pricing_page_saves_settings(window: MainWindow) -> None:
 
 
 def test_adding_and_removing_currencies(window: MainWindow) -> None:
-    page = window.pages[3]
+    page = window.currencies
     page.add_combo.set_currencies(page._available(), "vaal")
     page._add()
     assert "vaal" in window.sm.settings.currency.currencies
@@ -99,17 +100,17 @@ def test_adding_and_removing_currencies(window: MainWindow) -> None:
 
 
 def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
-    page = window.pages[3]
+    page = window.currencies
     page.add_combo.set_currencies(page._available(), "vaal")
     page._update_add_hint()
 
     hint = page.add_row.hint.text()
     assert "between Chaos and Exalted" in hint
-    assert "Few trades" in hint
+    assert "barely trades" in hint
 
 
 def test_duplicate_hotkey_is_refused(window: MainWindow) -> None:
-    page = window.pages[4]
+    page = window.hotkeys
     page._save(window.sm, "calcprice_key", "f1")
 
     assert window.sm.settings.keys.calcprice_key == "f3"
@@ -325,6 +326,7 @@ def test_texts_follow_the_bound_keys(window: MainWindow) -> None:
 
     assert "F7" in window.overview.try_hint.text()
     assert "F7" in window.pricing.discount_row.hint.text()
+    assert window.pricing.floor_row.hint.text().startswith("F7 stops at")
 
 
 def test_minimum_discount_is_a_switch(window: MainWindow) -> None:
@@ -354,3 +356,60 @@ def test_pricing_hints_use_the_current_numbers(window: MainWindow) -> None:
     assert "more than 25%" in page.switch_row.hint.text()
     assert "becomes" in page.switch_row.hint.text()  # a live example
     assert "more than 50%" in page.max_row.hint.text()
+
+
+def test_price_floor_is_a_switch(window: MainWindow) -> None:
+    page = window.pricing
+    assert window.sm.settings.logic.price_floor is None
+    assert not page.floor_row.isVisibleTo(page)
+
+    page.floor_toggle.setChecked(True)
+    assert page.floor_row.isVisibleTo(page)
+    assert window.sm.settings.logic.price_floor == 5
+    assert window.sm.settings.logic.price_floor_currency == "exalted"
+    assert page.floor_row.hint.text() == "F3 stops at 5 Exalted and tells you instead of cutting further."
+
+    page.floor_amount.setValue(7)
+    page.floor_currency.setCurrentIndex(page.floor_currency.findData("chaos"))
+    assert window.sm.settings.logic.price_floor == 7
+    assert window.sm.settings.logic.price_floor_currency == "chaos"
+    assert "stops at 7 Chaos" in page.floor_row.hint.text()
+
+    page.floor_toggle.setChecked(False)
+    assert window.sm.settings.logic.price_floor is None
+    assert window.sm.settings.logic.price_floor_currency == "chaos"  # kept for next time
+    assert not page.floor_row.isVisibleTo(page)
+
+
+def test_try_a_price_explains_the_floor(window: MainWindow) -> None:
+    page = window.overview
+    window.sm.update("currency", currencies=["divine", "chaos", "exalted"])
+    window.sm.update("logic", price_floor=5, price_floor_currency="chaos")
+    page.try_currency.set_currencies(window.c.ladder(), "chaos")
+
+    page.try_price.setValue(5)
+    assert page.try_result.text() == "Can't go lower: your floor is 5 Chaos"
+
+    page.try_price.setValue(100)
+    assert page.try_result.text().startswith("90 Chaos")
+
+
+def test_ladder_says_when_the_floor_stops_f3(window: MainWindow) -> None:
+    c = window.c
+    window.sm.update("currency", currencies=["divine", "chaos", "exalted"])
+    window.sm.update("logic", price_floor=5, price_floor_currency="chaos")
+
+    stop = c.preview_outcome(1, "exalted")
+    assert stop == logic.FloorStop(5, "chaos")
+    assert LadderView.reason(stop, is_lowest=True) == "At your floor"
+    assert LadderView.reason(None, is_lowest=True) == "Lowest currency"
+    assert LadderView.reason(None, is_lowest=False) == "Over your largest cut"
+    assert c.preview(1, "chaos") is None  # preview() keeps its old answer for callers that don't need the reason
+
+    one_divine = c.preview(1, "divine")  # 1 divine = 5.14 chaos: 4 chaos would be under the floor
+    assert one_divine is not None
+    assert (one_divine.price, one_divine.currency) == (5, "chaos")
+
+    ladder = window.overview.ladder
+    ladder.resize(640, ladder.height())
+    assert not ladder.grab().isNull()  # paints the floor rows without errors

@@ -1,23 +1,27 @@
 """App state shared by the window's pages: prices, leagues, hotkeys and recent hotkey events.
 
-Network work (prices, leagues, update check) runs on a worker thread; results come back to the
-GUI thread through Qt signals.
+Network work (prices, leagues, update check) runs on a worker thread, and an update download on a
+thread of its own; results come back to the GUI thread through Qt signals.
 """
 
 import logging
 import re
+import threading
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
-from poemarcut import currency, keyboard, logic, settings, update
+from poemarcut import currency, focus, keyboard, logic, settings, update
 from poemarcut.currency import PriceData
 from poemarcut.history import Entry, History
+from poemarcut.hotkeys import key_label
+from poemarcut.i18n import N_, tr, trn
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui.fmt import clock, fmt_age
-from poemarcut.ui.widgets import IconStore, key_label
+from poemarcut.ui.widgets import IconStore
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +30,11 @@ DEFAULT_LEAGUE = "Standard"
 # A league whose name has one of these words isn't the current trade league most players want.
 NON_CHALLENGE_WORDS = frozenset({"standard", "hardcore", "hc", "ssf", "ruthless"})
 VALUE_UNIT = "divine"  # history values are stored in divines
+GAME_CHECK_MS = 5000  # how often to look for a running PoE2 client, for the sidebar's status
+PRICE_CHECK_MS = 60_000  # how often to check whether the prices are older than currency.REFRESH_AFTER_S
+UPDATE_PROGRESS_STEP = 512 * 1024  # report download progress about every half megabyte
+UPDATE_DOWNLOAD_FAILED = N_("Couldn't download the update. Opening the release page instead.")
+UPDATE_INSTALL_FAILED = N_("Couldn't start the update. Opening the release page instead.")
 
 
 def pick_current_league(leagues: Sequence[str]) -> str | None:
@@ -59,12 +68,14 @@ def refresh_message(data: PriceData) -> tuple[str, str]:
     """
     if data.fetch_failed:
         if data.has_prices:
-            return f"Couldn't reach poe.ninja. Still using prices from {fmt_age(data.age_seconds())}.", "warn"
-        return "Couldn't reach poe.ninja. No prices yet, try again in a minute.", "warn"
+            return tr("Couldn't reach poe.ninja. Still using prices from {age}.", age=fmt_age(data.age_seconds())), "warn"
+        return tr("Couldn't reach poe.ninja. No prices yet, try again in a minute."), "warn"
     if not data.has_prices:
-        return f"poe.ninja has no prices for {data.league} yet.", "warn"
+        return tr("poe.ninja has no prices for {league} yet.", league=data.league), "warn"
     when = clock(data.fetched_at)
-    return f"Prices updated{' at ' + when if when else ''} \u00b7 {data.league} \u00b7 {len(data.currencies)} currencies", "ok"
+    updated = tr("Prices updated at {time}", time=when) if when else tr("Prices updated")
+    count = trn("{n} currency", "{n} currencies", len(data.currencies))
+    return f"{updated} \u00b7 {data.league} \u00b7 {count}", "ok"
 
 
 class Controller(QObject):
@@ -77,13 +88,21 @@ class Controller(QObject):
     update_available = pyqtSignal(str)
     update_status = pyqtSignal(object)  # update.UpdateResult
     checking_update_changed = pyqtSignal(bool)
+    update_download_progress = pyqtSignal(int, int)  # bytes downloaded, total bytes
+    update_download_finished = pyqtSignal(str)  # verified new exe; the install script is running, so quit now
+    update_download_failed = pyqtSignal(str)  # message for the user (also sent to the snackbar)
     notify = pyqtSignal(str, str)  # message, tone ("ok" or "warn") for the snackbar
     refreshing_changed = pyqtSignal(bool)
     history_changed = pyqtSignal()
+    game_running_changed = pyqtSignal(bool)
+    show_window_requested = pyqtSignal()  # the show window key was pressed
 
     _prices_loaded = pyqtSignal(object, bool)  # PriceData, whether the Refresh button asked for it
     _leagues_loaded = pyqtSignal(object)
     _update_checked = pyqtSignal(object)
+    _download_progress = pyqtSignal(int, int)
+    _download_finished = pyqtSignal(str)
+    _download_failed = pyqtSignal(str)
     _event_from_worker = pyqtSignal(object)
     _listener_stopped = pyqtSignal()
 
@@ -111,10 +130,35 @@ class Controller(QObject):
         self._auto_league = False
         self.update_result: update.UpdateResult | None = None
         self.checking_update = False
+        self.game_running = True  # until the first check (always True off Windows)
+        # Lists running process names every few seconds so the sidebar can say "Waiting for PoE2".
+        # It doesn't interact with the game in any way (no input, window, screen or memory access),
+        # so it is consistent with GGG's third-party policy; the hotkeys are still gated by
+        # focus.is_poe_game_window() on each key press.
+        self._game_timer = QTimer(self)
+        self._game_timer.setInterval(GAME_CHECK_MS)
+        self._game_timer.timeout.connect(self.check_game)
+        # Downloads new prices from poe.ninja once they are an hour old, so the previews and F3 (which
+        # never downloads, it reads currency.store) use the same, current rates. This only does network
+        # work on the network worker; it never touches the game, so it isn't a game action under GGG's
+        # third-party policy.
+        self._price_timer = QTimer(self)
+        self._price_timer.setInterval(PRICE_CHECK_MS)
+        self._price_timer.timeout.connect(self.refresh_prices_if_due)
+        self._last_auto_refresh: float | None = None  # time.monotonic() of the last automatic refresh
+        self.downloading_update = False
+        self.update_download_bytes: tuple[int, int] = (0, 0)  # downloaded, total
+        self.restarting_for_update = False
+        self.update_install_failed = False
+        self._download_cancel = threading.Event()
+        self._update_executor: ThreadPoolExecutor | None = None  # created on the first download
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-net")
         self._prices_loaded.connect(self._on_prices_loaded)
         self._leagues_loaded.connect(self._on_leagues_loaded)
         self._update_checked.connect(self._on_update_checked)
+        self._download_progress.connect(self._on_download_progress)
+        self._download_finished.connect(self._on_download_finished)
+        self._download_failed.connect(self._on_download_failed)
         self._event_from_worker.connect(self._on_event)
         self._listener_stopped.connect(lambda: self._set_hotkeys_state(enabled=False))
         settings_manager.settings_changed.connect(self._on_setting_changed)
@@ -134,12 +178,17 @@ class Controller(QObject):
         """
         cur = self.settings_manager.settings.currency
         self._apply_prices(currency.get_prices(cur.active_league, autoupdate=False))
+        update.remove_leftovers()  # poemarcut.old.exe from the last update (only in poemarcut.exe on Windows)
         if network:
             self.refresh_prices()
             self.refresh_leagues()
             self.check_update()
+            self._last_auto_refresh = time.monotonic()  # the refresh above counts as the first automatic one
+            self._price_timer.start()
         if hotkeys:
             self.set_hotkeys(enabled=True)
+        self.check_game()
+        self._game_timer.start()
 
     def shutdown(self) -> None:
         """Stop the hotkeys and background work.
@@ -148,9 +197,40 @@ class Controller(QObject):
             None
 
         """
+        self._game_timer.stop()
+        self._price_timer.stop()
         if self.hotkeys_enabled:
             keyboard.stop_listener()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._download_cancel.set()  # a running update download stops and deletes its partial file
+        if self._update_executor is not None:
+            self._update_executor.shutdown(wait=False, cancel_futures=True)
+
+    # ----- game process --------------------------------------------------------------------------
+
+    def check_game(self) -> None:
+        """Look for a running PoE2 client (process names only) and announce a change.
+
+        Returns:
+            None
+
+        """
+        self._set_game_running(running=focus.is_poe_running())
+
+    def _set_game_running(self, *, running: bool) -> None:
+        """Record whether the game is running; emit `game_running_changed` only when it changes.
+
+        Args:
+            running (bool): Whether a game client is running.
+
+        Returns:
+            None
+
+        """
+        if running == self.game_running:
+            return
+        self.game_running = running
+        self.game_running_changed.emit(running)
 
     # ----- prices --------------------------------------------------------------------------------
 
@@ -179,6 +259,31 @@ class Controller(QObject):
             self._prices_loaded.emit(data, force)
 
         self._executor.submit(work)
+
+    def refresh_prices_if_due(self, now: float | None = None) -> bool:
+        """Refresh prices in the background when automatic updates are on and the prices are an hour old.
+
+        The price timer calls this. A failed download is tried again `currency.RETRY_AFTER_FAILURE_S`
+        later at the earliest, so a lost connection doesn't reload the pages every minute.
+
+        Args:
+            now (float | None): `time.monotonic()` value to use (tests); defaults to the clock.
+
+        Returns:
+            bool: True if a refresh was started.
+
+        """
+        if not self.settings_manager.settings.currency.autoupdate or self.refreshing:
+            return False
+        age = self.prices.age_seconds()
+        if age is not None and age < currency.REFRESH_AFTER_S:
+            return False
+        clock_now = time.monotonic() if now is None else now
+        if self._last_auto_refresh is not None and clock_now - self._last_auto_refresh < currency.RETRY_AFTER_FAILURE_S:
+            return False
+        self._last_auto_refresh = clock_now
+        self.refresh_prices()
+        return True
 
     def _on_prices_loaded(self, data: PriceData, manual: bool = False) -> None:  # noqa: FBT001, FBT002
         """Apply prices that finished loading.
@@ -253,6 +358,7 @@ class Controller(QObject):
         currencies: list[str] | None = None,
         *,
         use_minimum: bool = True,
+        use_floor: bool = True,
     ) -> logic.Reprice | None:
         """Work out what F3 would do with a price, using the shown prices.
 
@@ -261,28 +367,49 @@ class Controller(QObject):
             currency_id (str | None): Current currency.
             currencies (list[str] | None): Currencies to allow (defaults to the user's list).
             use_minimum (bool): Apply the minimum discount setting (False to show the other settings on their own).
+            use_floor (bool): Apply the price floor setting.
 
         Returns:
-            logic.Reprice | None: The new price, or None if it can't go lower.
+            logic.Reprice | None: The new price, or None if it can't go lower (also when the price floor
+            stops it; `preview_outcome` tells that apart).
+
+        """
+        outcome = self.preview_outcome(price, currency_id, currencies, use_minimum=use_minimum, use_floor=use_floor)
+        return outcome if isinstance(outcome, logic.Reprice) else None
+
+    def preview_outcome(
+        self,
+        price: int,
+        currency_id: str | None,
+        currencies: list[str] | None = None,
+        *,
+        use_minimum: bool = True,
+        use_floor: bool = True,
+    ) -> logic.Reprice | logic.FloorStop | None:
+        """Work out what F3 would do with a price, including whether the price floor stops it.
+
+        Args:
+            price (int): Current price.
+            currency_id (str | None): Current currency.
+            currencies (list[str] | None): Currencies to allow (defaults to the user's list).
+            use_minimum (bool): Apply the minimum discount setting (False to show the other settings on their own).
+            use_floor (bool): Apply the price floor setting.
+
+        Returns:
+            logic.Reprice | logic.FloorStop | None: The new price, a FloorStop when the price is at the
+            floor, or None if it can't go lower for another reason.
 
         """
         s = self.settings_manager.settings
-        allowed = list(s.currency.currencies) if currencies is None else currencies
-
-        def rate(*, from_currency: str, to_currency: str) -> float:
-            return self.prices.rate(from_currency, to_currency)
-
-        return logic.choose_reprice(
+        # The same call F3 makes (keyboard._handle_calc_price), with the same prices from currency.store.
+        return logic.reprice_with(
+            s.logic,
             price=price,
-            currency=currency_id if currency_id in allowed else None,
-            currencies=allowed,
-            discount_percent=s.logic.discount_percent,
-            max_actual_discount=s.logic.max_actual_discount,
-            switch_currency_above=s.logic.switch_currency_above,
-            minimum_discount=s.logic.minimum_discount if use_minimum else None,
-            minimum_discount_currency=s.logic.minimum_discount_currency,
-            price_endings=s.logic.price_endings,
-            get_exchange_rate=rate,
+            currency=currency_id,
+            currencies=list(s.currency.currencies) if currencies is None else currencies,
+            rate=self.prices.rate,
+            use_minimum=use_minimum,
+            use_floor=use_floor,
         )
 
     # ----- leagues and updates -------------------------------------------------------------------
@@ -328,7 +455,7 @@ class Controller(QObject):
                 self._auto_league = False
         self.leagues_changed.emit(merged)
         if picked is not None:
-            self.notify.emit(f"Using {picked} prices, the current league. You can change the league any time.", "ok")
+            self.notify.emit(tr("Using {league} prices, the current league. You can change the league any time.", league=picked), "ok")
 
     def choose_league(self, name: str) -> None:
         """Use a league the user picked (and stop picking one for them).
@@ -385,6 +512,129 @@ class Controller(QObject):
         if result.state == update.AVAILABLE and result.latest:
             self.update_available.emit(result.latest)
 
+    def can_install_update(self) -> bool:
+        """Return whether "Update now" can download and install the newer release from the app.
+
+        Returns:
+            bool: False when running from source, off Windows, or when the release has no verifiable exe.
+
+        """
+        return update.can_install(self.update_result)
+
+    def install_update(self) -> bool:
+        """Download the newer poemarcut.exe in the background, verify it, then restart into it.
+
+        Progress comes back as `update_download_progress`; when the file is verified the install script is
+        started and `update_download_finished` asks the window to quit. Failures emit `update_download_failed`.
+
+        Returns:
+            bool: True if a download started (or one is already running), False if it can't be installed here.
+
+        """
+        if self.downloading_update or self.restarting_for_update:
+            return True
+        result = self.update_result
+        if not update.can_install(result) or result is None or result.asset is None:
+            return False
+        asset = result.asset
+        self.downloading_update = True
+        self.update_install_failed = False
+        self.update_download_bytes = (0, asset.size)
+        self.update_download_progress.emit(0, asset.size)
+        cancel = self._download_cancel
+        reported = [0]
+
+        def report(done: int, total: int) -> None:
+            if done >= total or done - reported[0] >= UPDATE_PROGRESS_STEP:
+                reported[0] = done
+                self._download_progress.emit(done, total)
+
+        def work() -> None:
+            try:
+                path = update.download_update(asset, progress=report, cancel=cancel)
+            except update.UpdateCancelledError:
+                logger.info("Update download cancelled")
+                return
+            except update.UpdateError as e:
+                logger.warning("Update download failed: %s", e, exc_info=e.__cause__ is not None)
+                self._download_failed.emit(str(e))
+                return
+            except Exception:  # never leave the GUI waiting
+                logger.exception("Update download failed")
+                self._download_failed.emit("unexpected error")
+                return
+            self._download_finished.emit(str(path))
+
+        if self._update_executor is None:
+            self._update_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="poemarcut-update")
+        self._update_executor.submit(work)
+        return True
+
+    def _on_download_progress(self, done: int, total: int) -> None:
+        """Pass on download progress.
+
+        Args:
+            done (int): Bytes downloaded.
+            total (int): Size of the file.
+
+        Returns:
+            None
+
+        """
+        if not self.downloading_update:
+            return
+        self.update_download_bytes = (done, total)
+        self.update_download_progress.emit(done, total)
+
+    def _on_download_finished(self, path: str) -> None:
+        """Start the install script for a verified download and ask the window to quit.
+
+        Args:
+            path (str): The verified poemarcut.new.exe.
+
+        Returns:
+            None
+
+        """
+        self.downloading_update = False
+        try:
+            update.launch_installer(Path(path))
+        except (OSError, update.UpdateError):
+            logger.exception("Couldn't start the update script")
+            self._update_failed(tr(UPDATE_INSTALL_FAILED))
+            return
+        self.restarting_for_update = True
+        self.update_download_finished.emit(path)
+
+    def _on_download_failed(self, reason: str) -> None:
+        """Report a failed download.
+
+        Args:
+            reason (str): What went wrong (for the log).
+
+        Returns:
+            None
+
+        """
+        logger.info("Falling back to the release page: %s", reason)
+        self._update_failed(tr(UPDATE_DOWNLOAD_FAILED))
+
+    def _update_failed(self, message: str) -> None:
+        """Record and announce that the update couldn't be installed from the app.
+
+        Args:
+            message (str): What to tell the user.
+
+        Returns:
+            None
+
+        """
+        self.downloading_update = False
+        self.restarting_for_update = False
+        self.update_install_failed = True
+        self.notify.emit(message, "warn")
+        self.update_download_failed.emit(message)
+
     # ----- hotkeys -------------------------------------------------------------------------------
 
     def set_hotkeys(self, *, enabled: bool) -> None:
@@ -402,7 +652,6 @@ class Controller(QObject):
         if enabled:
             try:
                 listener = keyboard.start_listener(
-                    blocking=False,
                     on_stop=self._listener_stopped.emit,
                     on_event=self._event_from_worker.emit,
                 )
@@ -439,6 +688,9 @@ class Controller(QObject):
             None
 
         """
+        if event.kind == "show_window":  # not about an item: no pop-up, and the copied item stays
+            self.show_window_requested.emit()
+            return
         if event.kind == "copied":
             self.last_copied = event
         else:
@@ -503,9 +755,49 @@ class Controller(QObject):
             league=self.prices.league,
             old_value=self._value(event.old_price, event.old_currency),
             new_value=self._value(event.new_price, event.new_currency),
+            item_text=event.item_text,
         )
         self.history.add(entry)
         self.history_changed.emit()
+
+    def remove_entry(self, entry: Entry) -> None:
+        """Delete one reprice from the history (e.g. a mistake) and refresh the lists and stats.
+
+        Args:
+            entry (Entry): The reprice.
+
+        Returns:
+            None
+
+        """
+        if self.history.remove(entry):
+            self.history_changed.emit()
+
+    def times_lowered(self, event: HotkeyEvent) -> int:
+        """Count how many times PoEMarcut has lowered this event's item in the current league.
+
+        Args:
+            event (HotkeyEvent): A "repriced" event (already saved, so it counts itself).
+
+        Returns:
+            int: Number of reprices of the item, 0 if the item name is unknown.
+
+        """
+        return self.history.times_lowered(event.item_name, self.prices.league)
+
+    def item_memory(self, event: HotkeyEvent) -> tuple[int, float | None]:
+        """Say how often and when PoEMarcut last lowered a copied item in the current league.
+
+        Args:
+            event (HotkeyEvent): A "copied" event.
+
+        Returns:
+            tuple[int, float | None]: Number of saved reprices of the item and the Unix time of the latest
+            one; (0, None) for an item never lowered or without a name.
+
+        """
+        league = self.prices.league
+        return self.history.times_lowered(event.item_name, league), self.history.last_lowered(event.item_name, league)
 
     def clear_history(self) -> None:
         """Delete the saved history.
@@ -516,7 +808,7 @@ class Controller(QObject):
         """
         self.history.clear()
         self.history_changed.emit()
-        self.notify.emit("History cleared.", "ok")
+        self.notify.emit(tr("History cleared."), "ok")
 
     def export_history(self, path: Path) -> None:
         """Save the history as CSV.
@@ -529,7 +821,7 @@ class Controller(QObject):
 
         """
         self.history.export_csv(path)
-        self.notify.emit(f"Saved {len(self.history.entries)} reprices to {path.name}.", "ok")
+        self.notify.emit(trn("Saved {n} reprice to {file}.", "Saved {n} reprices to {file}.", len(self.history.entries), file=path.name), "ok")
 
     def key(self, name: str) -> str:
         """Return a hotkey's display label, e.g. "F3" for "calcprice_key".
