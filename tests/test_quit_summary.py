@@ -80,6 +80,13 @@ def test_after_reprices_it_hides_shows_the_summary_and_waits(win: MainWindow) ->
     assert summary_text(win.c.history.stats()).startswith("This session: 1 item lowered")
 
 
+def test_restarting_for_an_update_skips_the_summary(win: MainWindow) -> None:
+    _reprice(win)
+    win.quit(summary=False)
+    assert win._quit_done
+    assert not win.summary.isVisible()
+
+
 def test_clicking_the_summary_quits_now(win: MainWindow) -> None:
     _reprice(win)
     win.quit()

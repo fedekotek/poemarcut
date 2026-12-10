@@ -38,6 +38,8 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 
 A small pop-up near the cursor shows what F1 copied and what F3 did, including how many times PoEMarcut has lowered that item ("lowered 3 times", amber from the third time). F1 also says when it was last lowered ("lowered 3 times · last 2 d ago"), so you can spot an item that isn't selling before you cut it again. Turn these off in **Window**; problems always show. **Window → Sounds** (off by default) plays a soft click after each copy and reprice and a low tone when something goes wrong, handy when the pop-up can't show over the game. `F6` pauses the hotkeys; the switch at the bottom of the sidebar, or **Hotkeys on** in the tray icon's right-click menu, turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
 
+While the game isn't running, the card at the bottom of the sidebar says **Waiting for PoE2** with a grey dot instead of the green one. It only looks at the names of running programs every few seconds, never at the game itself.
+
 If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkeys** and press `F4` (Enter) after F3.
 
 Without `F1` the item's currency is unknown, so F3 still lowers the number but never switches currency.
@@ -75,8 +77,12 @@ Playing more than one league? Turn on **Separate settings for each league** (off
 ### History and stats
 Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV. When you quit after lowering something, a pop-up in the corner of the screen sums up the session for a few seconds ("42 items lowered · 1.30 Divine given up · average cut 12%"); click it to close right away.
 
+**History → This week** shows the value you gave up each day over the last 7 days as small bars (hover one for that day's reprices), next to the currencies you cut most.
+
 ### About and updates
 **About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
+
+When a newer version is out, **About → Update now** downloads the new `poemarcut.exe`, checks it against the SHA-256 checksum GitHub lists for the release, swaps it in (the old one stays as `poemarcut.old.exe` until the next start) and restarts PoEMarcut. If the download fails or can't be verified, it opens the release page instead; running from source, the button just opens the release page.
 
 ## GGG TOS Compliance
 Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. The optional Show PoEMarcut key only brings PoEMarcut's own window forward and sends nothing to the game. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:

@@ -224,7 +224,7 @@ def test_hotkey_card_says_paused_and_names_the_bound_stop_key(window: MainWindow
     assert window.sidebar.status_text() == ("Hotkeys on", "F8 to pause")
 
     window.c.set_hotkeys(enabled=False)
-    assert window.sidebar.status_text() == ("Hotkeys paused", "Switch on to resume")
+    assert window.sidebar.status_text() == ("Hotkeys paused", "Switch on to use")
 
 
 def test_snackbar_stays_on_top_when_switching_pages(window: MainWindow) -> None:

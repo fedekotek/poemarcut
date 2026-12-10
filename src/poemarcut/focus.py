@@ -1,11 +1,12 @@
-"""Foreground-window lookup for PoEMarcut.
+"""Foreground-window and process lookups for PoEMarcut.
 
 OS API lookups to determine whether the currently focused window is a Path of Exile
-game client window.
+game client window, and whether a game client is running at all.
 
 """
 
 import ctypes
+import functools
 import logging
 import platform
 from ctypes import wintypes
@@ -15,6 +16,26 @@ from poemarcut.constants import POE_GAME_EXECUTABLES
 logger = logging.getLogger(__name__)
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+MAX_PATH = 260
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    """One entry of a Toolhelp process snapshot (Win32 ``PROCESSENTRY32W``)."""
+
+    _fields_ = (
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),  # ULONG_PTR
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * MAX_PATH),
+    )
 
 
 def _get_foreground_process_executable() -> str | None:
@@ -83,6 +104,83 @@ def is_poe_game_window() -> bool:
         return False
 
     return executable in POE_GAME_EXECUTABLES
+
+
+@functools.cache
+def _toolhelp() -> ctypes.CDLL:
+    """Return kernel32 with the Toolhelp process functions typed (a private copy, so other users of kernel32 are unaffected).
+
+    Returns:
+        ctypes.CDLL: kernel32.
+
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    entry_ptr = ctypes.POINTER(PROCESSENTRY32W)
+    kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, entry_ptr)
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = (wintypes.HANDLE, entry_ptr)
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _running_executables() -> set[str]:
+    """Return the executable names of all running processes.
+
+    Uses a Toolhelp process snapshot, which lists names only: no process is opened or read.
+
+    Returns:
+        set[str]: Lowercased executable basenames, e.g. {'explorer.exe', 'pathofexile_x64.exe'}.
+
+    Raises:
+        OSError: If the snapshot can't be taken.
+
+    """
+    kernel32 = _toolhelp()
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot is None or snapshot == INVALID_HANDLE_VALUE:
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        names: set[str] = set()
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            names.add(entry.szExeFile.lower())
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        return names
+    finally:
+        kernel32.CloseHandle(snapshot)
+
+
+def is_poe_running() -> bool:
+    """Return whether a Path of Exile game client is running (focused or not).
+
+    Only looks at the names of running processes (`POE_GAME_EXECUTABLES`): it never opens the
+    game's process, reads its memory, looks at the screen or touches its window. Cheap enough to
+    call every few seconds. Used for the sidebar's "Waiting for PoE2"; the hotkeys are still
+    gated by `is_poe_game_window`.
+
+    On non-Windows platforms, and if the process list can't be read, returns True (the status
+    then simply shows the hotkeys as on).
+
+    Returns:
+        bool: True if a known game client executable is running.
+
+    """
+    if platform.system() != "Windows":
+        return True
+
+    try:
+        names = _running_executables()
+    except OSError:
+        logger.debug("Failed to list running processes.", exc_info=True)
+        return True
+
+    return not names.isdisjoint(POE_GAME_EXECUTABLES)
 
 
 def bring_to_front(hwnd: int) -> bool:
