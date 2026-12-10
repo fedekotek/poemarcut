@@ -1,6 +1,6 @@
-"""The Appearance page: dark or light colours and a mono or gold accent, applied as soon as they change."""
+"""The Appearance page: dark or light colours and a mono or gold accent, applied as soon as they change, and the language."""
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -13,14 +13,18 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
+from poemarcut import i18n
+from poemarcut.i18n import N_, tr, tr_in
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.pages import Page
 from poemarcut.ui.theme import font, hline, rrect
-from poemarcut.ui.widgets import Label, Panel, Segmented, SettingRow
+from poemarcut.ui.widgets import Label, Panel, Segmented, SettingRow, button, controls
 
-THEMES = (("dark", "Dark"), ("light", "Light"))
-ACCENTS = (("mono", "Mono"), ("gold", "Gold"))
+THEMES = (("dark", N_("Dark")), ("light", N_("Light")))
+ACCENTS = (("mono", N_("Mono")), ("gold", N_("Gold")))
+# Each language in its own words, so it can be found whatever language the window is in.
+LANGUAGES = tuple((code, i18n.LANGUAGE_NAMES[code]) for code in i18n.LANGUAGES)
 
 
 class ThemePreview(QWidget):
@@ -127,13 +131,13 @@ class ThemePreview(QWidget):
         y = box.bottom() + 8
         primary = QRectF(right - 50, y, 50, 18)
         rrect(p, primary, 5, theme.ACCENT)
-        theme.text(p, primary.center().x(), primary.top() + 12.5, "Save", f, theme.ON_ACCENT, "c")
+        theme.text(p, primary.center().x(), primary.top() + 12.5, tr("Save"), f, theme.ON_ACCENT, "c")
         secondary = QRectF(primary.left() - 56, y, 50, 18)
         bg = QLinearGradient(0, secondary.top(), 0, secondary.bottom())
         bg.setColorAt(0, theme.BTN_TOP)
         bg.setColorAt(1, theme.BTN_BOTTOM)
         rrect(p, secondary, 5, QBrush(bg), theme.BTN_BORDER)
-        theme.text(p, secondary.center().x(), secondary.top() + 12.5, "Cancel", f, theme.INK, "c")
+        theme.text(p, secondary.center().x(), secondary.top() + 12.5, tr("Cancel"), f, theme.INK, "c")
 
         rrect(p, r, 10, None, theme.HAIR2)
         p.end()
@@ -158,7 +162,9 @@ class ThemePreview(QWidget):
 
 
 class AppearancePage(Page):
-    """Dark or light, mono or gold. Saved to the settings and applied to the whole app at once."""
+    """Dark or light, mono or gold, saved and applied to the whole app at once; and the language, after a restart."""
+
+    restart_requested = pyqtSignal()  # "Restart now" after a language change; MainWindow restarts the app
 
     def __init__(self, controller: Controller) -> None:
         """Create the page.
@@ -170,30 +176,67 @@ class AppearancePage(Page):
             None
 
         """
-        super().__init__("Appearance", "How PoEMarcut looks. Changes apply right away.")
+        super().__init__(tr("Appearance"), tr("How PoEMarcut looks. Colours change right away."))
         self._sm = controller.settings_manager
         g = self._sm.settings.gui
         panel = Panel()
-        self.theme = Segmented(THEMES, g.theme)
-        self.accent = Segmented(ACCENTS, g.accent)
+        self.theme = Segmented([(value, tr(label)) for value, label in THEMES], g.theme)
+        self.accent = Segmented([(value, tr(label)) for value, label in ACCENTS], g.accent)
         self.rows: dict[str, SettingRow] = {}
         self.rows["theme"] = panel.add_row(
-            "Theme",
-            "Dark is easy on the eyes next to the game. Light reads better in a bright room.",
+            tr("Theme"),
+            tr("Dark is easy on the eyes next to the game. Light reads better in a bright room."),
             self.theme,
         )
         self.rows["accent"] = panel.add_row(
-            "Accent",
-            "Mono keeps everything black and white. Gold marks buttons, switches and the page you're on.",
+            tr("Accent"),
+            tr("Mono keeps everything black and white. Gold marks buttons, switches and the page you're on."),
             self.accent,
         )
         self.preview = ThemePreview()
         panel.add(self._preview_row(self.preview))
         self.add(panel)
+        self._add_language_row()
         self.finish()
         self.theme.changed.connect(lambda v: self._sm.update("gui", theme=v))
         self.accent.changed.connect(lambda v: self._sm.update("gui", accent=v))
         self._sm.settings_changed.connect(self._on_setting)
+
+    def _add_language_row(self) -> None:
+        """Add the language switch, with a "Restart now" button that shows once the language differs from the one in use.
+
+        Returns:
+            None
+
+        """
+        panel = Panel()
+        self.language = Segmented(LANGUAGES, self._sm.settings.gui.language)
+        self.restart_button = button(tr("Restart now"), primary=True, on_click=self.restart_requested.emit)
+        self.rows["language"] = panel.add_row(tr("Language"), "", controls(self.restart_button, self.language))
+        self.rows["language"].hint.setVisible(True)
+        self.add(panel)
+        self.language.changed.connect(lambda v: self._sm.update("gui", language=v))
+        self._show_language()
+
+    def _show_language(self) -> None:
+        """Show the saved language, and offer a restart while it isn't the one the window is in.
+
+        The restart hint and button speak the chosen language: that's the one the user just said they read.
+
+        Returns:
+            None
+
+        """
+        chosen = self._sm.settings.gui.language
+        self.language.set_value(chosen)
+        pending = chosen != i18n.language()
+        hint = self.rows["language"].hint
+        if pending:
+            hint.setText(tr_in(chosen, "Restart PoEMarcut to switch the language."))
+            self.restart_button.setText(tr_in(chosen, "Restart now"))
+        else:
+            hint.setText(tr("For the window, pop-ups and messages. Takes effect after a restart."))
+        self.restart_button.setVisible(pending)
 
     @staticmethod
     def _preview_row(preview: ThemePreview) -> QWidget:
@@ -213,9 +256,9 @@ class AppearancePage(Page):
         texts = QVBoxLayout()
         texts.setSpacing(2)
         texts.addStretch(1)
-        texts.addWidget(Label("Preview", size=13, weight=QFont.Weight.Medium))
+        texts.addWidget(Label(tr("Preview"), size=13, weight=QFont.Weight.Medium))
         hint = Label(
-            "The accent colours primary buttons, switches, the selected page, focus rings and the Guide's current step.",
+            tr("The accent colours primary buttons, switches, the selected page, focus rings and the Guide's current step."),
             size=12,
             color=theme.INK3,
         )
@@ -227,7 +270,7 @@ class AppearancePage(Page):
         return row
 
     def _on_setting(self, field: str, _value: object) -> None:
-        """Apply a new theme or accent, wherever it was changed from.
+        """Apply a new theme or accent, wherever it was changed from, and show a language change.
 
         Args:
             field (str): "section.field".
@@ -237,6 +280,9 @@ class AppearancePage(Page):
             None
 
         """
+        if field == "gui.language":
+            self._show_language()
+            return
         if field not in {"gui.theme", "gui.accent"}:
             return
         g = self._sm.settings.gui

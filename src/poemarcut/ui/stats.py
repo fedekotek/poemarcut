@@ -18,7 +18,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from poemarcut.history import Entry, Stats
+from poemarcut.history import Entry, Stats, short_month
+from poemarcut.i18n import tr
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.fmt import MINUS, clock, local_time, short_name
@@ -111,19 +112,27 @@ def overview_tiles(stats: Stats, session_start: float) -> list[Tile]:
     """
     since = clock(session_start)
     first_at = local_time(stats.first_at) if stats.first_at else None
-    first = f"{first_at.day} {first_at.strftime('%b')}" if first_at else ""
+    first = f"{first_at.day} {short_month(first_at)}" if first_at else ""
     avg = f"{MINUS}{stats.avg_cut:.0f}%" if stats.avg_cut is not None else "\u2013"
     if stats.avg_scope == "session":
-        avg_info = f"How much real value each reprice took off this session, on average. {stats.switched} of {stats.session} moved to a cheaper currency."
+        avg_info = tr(
+            "How much real value each reprice took off this session, on average. {switched} of {total} moved to a cheaper currency.",
+            switched=stats.switched,
+            total=stats.session,
+        )
     elif stats.avg_scope == "all":
-        avg_info = "How much real value each reprice took off, on average. Nothing this session yet, so this is all time."
+        avg_info = tr("How much real value each reprice took off, on average. Nothing this session yet, so this is all time.")
     else:
-        avg_info = "How much real value each reprice takes off, on average. Shows up after your first one."
+        avg_info = tr("How much real value each reprice takes off, on average. Shows up after your first one.")
     return [
-        Tile("This session", compact(stats.session), f"Reprices since you opened the app at {since}." if since else "Reprices since you opened the app."),
-        Tile("Today", compact(stats.today), "Reprices today. The bars show the last 14 days, today on the right.", stats.per_day),
-        Tile("All time", compact(stats.all_time), f"Every reprice saved since {first}." if first else "Every reprice saved on this PC."),
-        Tile("Average cut", avg, avg_info),
+        Tile(
+            tr("This session"),
+            compact(stats.session),
+            tr("Reprices since you opened the app at {time}.", time=since) if since else tr("Reprices since you opened the app."),
+        ),
+        Tile(tr("Today"), compact(stats.today), tr("Reprices today. The bars show the last 14 days, today on the right."), stats.per_day),
+        Tile(tr("All time"), compact(stats.all_time), tr("Every reprice saved since {date}.", date=first) if first else tr("Every reprice saved on this PC.")),
+        Tile(tr("Average cut"), avg, avg_info),
     ]
 
 
@@ -140,9 +149,9 @@ def history_tiles(stats: Stats, session_start: float) -> list[Tile]:
     """
     tiles = overview_tiles(stats, session_start)
     tiles[3] = Tile(
-        "Given up today",
+        tr("Given up today"),
         fmt_divines(stats.value_cut_today),
-        f"What today's reprices took off, in {VALUE_UNIT_NAME} at the prices back then.",
+        tr("What today's reprices took off, in {currency} at the prices back then.", currency=VALUE_UNIT_NAME),
         unit=VALUE_UNIT_NAME,
     )
     return tiles
@@ -461,7 +470,7 @@ def draw_reprice(  # noqa: PLR0913, PLR0917
     right: float,
     ev: Entry | HotkeyEvent,
     *,
-    copied_note: str = "copied",
+    copied_note: str | None = None,
 ) -> None:
     """Draw "1 Chaos -> 9 Vaal -13%" (or "1 Chaos" and `copied_note` for a copy), clipped at `right`.
 
@@ -472,7 +481,8 @@ def draw_reprice(  # noqa: PLR0913, PLR0917
         cy (float): Vertical centre.
         right (float): Right limit.
         ev (Entry | HotkeyEvent): What to draw.
-        copied_note (str): Text after a copied price, e.g. "copied \u00b7 now F2, then F3" with the bound keys.
+        copied_note (str | None): Text after a copied price, e.g. "copied \u00b7 now F2, then F3" with the bound keys
+            (defaults to "copied").
 
     Returns:
         None
@@ -486,7 +496,7 @@ def draw_reprice(  # noqa: PLR0913, PLR0917
         x += 20
     if ev.kind == "copied":
         x += theme.text(p, x, base, _amount(ev.old_price, ev.old_currency), font(12.5, QFont.Weight.Medium, tnum=True), INK)
-        theme.text(p, x + 8, base, copied_note, font(12.5), INK3)
+        theme.text(p, x + 8, base, tr("copied") if copied_note is None else copied_note, font(12.5), INK3)
         p.restore()
         return
     x += theme.text(p, x, base, _amount(ev.old_price, ev.old_currency), font(12.5, tnum=True), INK2)

@@ -3,6 +3,7 @@
 import logging
 
 from poemarcut import logic, settings
+from poemarcut.i18n import tr
 from poemarcut.keyboard import currency_name
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import fmt_amount, short_name
@@ -47,10 +48,10 @@ def ending_hint(endings: str, discount: int) -> str:
             break
     shown = ", ".join(examples)
     if endings == "charm":
-        return f"Goes just below a round number when that costs at most 3% more: {shown}."
+        return tr("Goes just below a round number when that costs at most 3% more: {examples}.", examples=shown)
     if endings == "round":
-        return f"Goes down to a round number when that costs at most 3% more: {shown}."
-    return f"Uses the price closest to your {discount}% cut: {shown}."
+        return tr("Goes down to a round number when that costs at most 3% more: {examples}.", examples=shown)
+    return tr("Uses the price closest to your {cut}% cut: {examples}.", cut=discount, examples=shown)
 
 
 class PricingPage(Page):
@@ -66,33 +67,33 @@ class PricingPage(Page):
             None
 
         """
-        super().__init__("Pricing", f"How {controller.key('calcprice_key')} works out the new price.")
+        super().__init__(tr("Pricing"), tr("How {key} works out the new price.", key=controller.key("calcprice_key")))
         self.c = controller
         sm = controller.settings_manager
         lg = sm.settings.logic
 
-        self.section("Cut")
+        self.section(tr("Cut"))
         cut = Panel()
         self.discount = spin_box(lg.discount_percent, 1, 99, " %")
         self.switch_above = spin_box(lg.switch_currency_above, 1, 99, " %")
         self.max_cut = spin_box(lg.max_actual_discount, 1, 99, " %")
-        self.discount_row = cut.add_row("Discount", "", self.discount)
-        self.switch_row = cut.add_row("Switch currency above", "", self.switch_above)
-        self.max_row = cut.add_row("Largest cut", "", self.max_cut)
+        self.discount_row = cut.add_row(tr("Discount"), "", self.discount)
+        self.switch_row = cut.add_row(tr("Switch currency above"), "", self.switch_above)
+        self.max_row = cut.add_row(tr("Largest cut"), "", self.max_cut)
         self._limit_ranges()
         self.add(cut)
         endings = Panel()
-        self.endings = Segmented([("exact", "Exact"), ("charm", "Ends in 9"), ("round", "Round")], lg.price_endings)
-        self.endings_row = endings.add_row("Price endings", ending_hint(lg.price_endings, lg.discount_percent), self.endings)
+        self.endings = Segmented([("exact", tr("Exact")), ("charm", tr("Ends in 9")), ("round", tr("Round"))], lg.price_endings)
+        self.endings_row = endings.add_row(tr("Price endings"), ending_hint(lg.price_endings, lg.discount_percent), self.endings)
         self.add(endings)
-        self.section("Limits")
+        self.section(tr("Limits"))
         limits = Panel()
         self.min_toggle = Toggle(checked=lg.minimum_discount is not None)
-        limits.add_row("Minimum cut", "Always take off at least a set amount, even past the largest cut.", self.min_toggle)
+        limits.add_row(tr("Minimum cut"), tr("Always take off at least a set amount, even past the largest cut."), self.min_toggle)
         self.min_amount = spin_box(lg.minimum_discount or 1, 1, 100000)
         self.min_currency = CurrencyCombo(controller.icons, merchant_currency_ids(), lg.minimum_discount_currency)
         self.min_currency.setMinimumWidth(170)
-        self.min_row = indent(limits.add_row("Take off at least", "", controls(self.min_amount, self.min_currency)))  # under its switch
+        self.min_row = indent(limits.add_row(tr("Take off at least"), "", controls(self.min_amount, self.min_currency)))  # under its switch
         self.min_row.hint.setVisible(True)
         self._add_floor_rows(limits, lg.price_floor, lg.price_floor_currency)
         self.add(limits)
@@ -182,11 +183,11 @@ class PricingPage(Page):
 
         """
         self.floor_toggle = Toggle(checked=floor is not None)
-        panel.add_row("Price floor", "Never lower a price past a set value, not even for the minimum cut.", self.floor_toggle)
+        panel.add_row(tr("Price floor"), tr("Never lower a price past a set value, not even for the minimum cut."), self.floor_toggle)
         self.floor_amount = spin_box(floor or DEFAULT_FLOOR, 1, 100000)
         self.floor_currency = CurrencyCombo(self.c.icons, merchant_currency_ids(), floor_currency)
         self.floor_currency.setMinimumWidth(170)
-        self.floor_row = indent(panel.add_row("Never below", "", controls(self.floor_amount, self.floor_currency)))  # under its switch
+        self.floor_row = indent(panel.add_row(tr("Never below"), "", controls(self.floor_amount, self.floor_currency)))  # under its switch
         self.floor_row.hint.setVisible(True)
 
     def _limit_ranges(self) -> None:
@@ -228,8 +229,15 @@ class PricingPage(Page):
         d = self.discount.value()
         under = fmt_amount(amount * 100 / d)
         self.min_row.hint.setText(
-            f"Each {self.c.key('calcprice_key')} takes off at least the value of {amount} {currency_name(cid)}, "
-            f"so anything listed under {under} {short_name(cid)} drops by more than {d}%."
+            tr(
+                "Each {key} takes off at least the value of {amount} {currency}, so anything listed under {under} {short} drops by more than {cut}%.",
+                key=self.c.key("calcprice_key"),
+                amount=amount,
+                currency=currency_name(cid),
+                under=under,
+                short=short_name(cid),
+                cut=d,
+            )
         )
         self._update_hints()
 
@@ -265,7 +273,7 @@ class PricingPage(Page):
             for cid in ladder:
                 rp = self.c.preview(price, cid, use_minimum=False, use_floor=False)
                 if rp is not None and rp.currency and rp.currency != cid:
-                    return f"{price} {short_name(cid)} becomes {rp.price} {short_name(rp.currency)}"
+                    return tr("{price} {currency} becomes {new_price} {new_currency}", price=price, currency=short_name(cid), new_price=rp.price, new_currency=short_name(rp.currency))
         return ""
 
     def _update_hints(self) -> None:
@@ -279,25 +287,23 @@ class PricingPage(Page):
         s = self.switch_above.value()
         m = self.max_cut.value()
         f3 = self.c.key("calcprice_key")
-        self.subtitle.setText(f"How {f3} works out the new price.")
+        self.subtitle.setText(tr("How {key} works out the new price.", key=f3))
         for row in (self.discount_row, self.switch_row, self.max_row):
             row.hint.setVisible(True)
-        self.discount_row.hint.setText(f"How much each {f3} press lowers a price. At {d}%, 100 becomes {100 - d}.")
+        self.discount_row.hint.setText(tr("How much each {key} press lowers a price. At {cut}%, 100 becomes {result}.", key=f3, cut=d, result=100 - d))
         example = self._switch_example()
-        self.switch_row.hint.setText(
-            f"When cutting in the item's own currency would take off more than {s}%, {f3} moves to a cheaper currency "
-            "on your list"
-            + (f". Today, {example}." if example else ".")
-            + f" Small prices need this: 2 can only drop to 1, which is 50%, not {d}%."
-        )
-        extra = " The minimum cut can go past this." if self.min_toggle.isChecked() else ""
-        self.max_row.hint.setText(
-            f"{f3} never takes more than {m}% off in one press. If none of your currencies gets that close, "
-            f"it leaves the price alone. Time to vendor it.{extra}"
-        )
+        switch = [tr("When cutting in the item's own currency would take off more than {switch}%, {key} moves to a cheaper currency on your list.", switch=s, key=f3)]
+        if example:
+            switch.append(tr("Today, {example}.", example=example))
+        switch.append(tr("Small prices need this: 2 can only drop to 1, which is 50%, not {cut}%.", cut=d))
+        self.switch_row.hint.setText(" ".join(switch))
+        max_hint = tr("{key} never takes more than {cut}% off in one press. If none of your currencies gets that close, it leaves the price alone. Time to vendor it.", key=f3, cut=m)
+        if self.min_toggle.isChecked():
+            max_hint += " " + tr("The minimum cut can go past this.")
+        self.max_row.hint.setText(max_hint)
         floor_cid = self.floor_currency.current_currency() or "exalted"
         self.floor_row.hint.setText(
-            f"{f3} stops at {self.floor_amount.value()} {short_name(floor_cid)} and tells you instead of cutting further."
+            tr("{key} stops at {floor} {currency} and tells you instead of cutting further.", key=f3, floor=self.floor_amount.value(), currency=short_name(floor_cid))
         )
         self.endings_row.hint.setText(ending_hint(self.endings.value(), d))
 

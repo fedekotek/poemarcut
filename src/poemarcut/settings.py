@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QLocale, QObject, pyqtSignal
 from yaml import SafeDumper, SafeLoader, YAMLError, dump, load
 from yaml.nodes import SequenceNode
 
 from poemarcut import constants, paths
+from poemarcut.i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ def backup_bad_file(path: Path) -> Path | None:
 
 
 PriceEndings = Literal["exact", "charm", "round"]
+Language = Literal["en", "es"]  # see poemarcut.i18n.LANGUAGES
 
 
 class KeySettings(BaseModel):
@@ -177,7 +179,7 @@ class KeySettings(BaseModel):
 
         """
         if not key:
-            msg = "Key cannot be empty"
+            msg = tr("Key cannot be empty")
             raise ValueError(msg)
         return key
 
@@ -277,6 +279,42 @@ class GuiSettings(BaseModel):
     guide_seen: bool = Field(default=False, description="The how-to guide was finished or left once; until then it opens at start")
     theme: Literal["dark", "light"] = Field(default="dark", description="Window colours: dark or light")
     accent: Literal["mono", "gold"] = Field(default="mono", description="Colour of buttons, switches and the selected page: mono or gold")
+    # A file without this field keeps English (an existing user isn't surprised); a first run follows the
+    # system language (see `system_language`). Applied at start-up, so a change needs a restart.
+    language: Language = Field(default="en", description="Language of the window and pop-ups: en (English) or es (Spanish)")
+
+
+def system_language(locale: QLocale | None = None) -> Language:
+    """Return the UI language to start with on a first run: Spanish for a Spanish-speaking system, else English.
+
+    Either the system's format locale or its first display language being Spanish counts: many players use
+    an English Windows with their own region's formats, or the other way round.
+
+    Args:
+        locale (QLocale | None): Locale to check (defaults to the system's).
+
+    Returns:
+        str: "es" or "en".
+
+    """
+    loc = QLocale.system() if locale is None else locale
+    ui_languages = loc.uiLanguages()
+    first = ui_languages[0].lower() if ui_languages else ""
+    if loc.language() == QLocale.Language.Spanish or first == "es" or first.startswith(("es-", "es_")):
+        return "es"
+    return "en"
+
+
+def first_run_settings() -> "PoEMSettings":
+    """Return the settings for a first run (no settings file yet): the defaults in the system's language.
+
+    Returns:
+        PoEMSettings: Default settings with `gui.language` from `system_language`.
+
+    """
+    fresh = default_settings()
+    fresh.gui.language = system_language()
+    return fresh
 
 
 def known_currencies(value: list[str]) -> list[str]:
@@ -301,7 +339,7 @@ def known_currencies(value: list[str]) -> list[str]:
         if cur_id not in known:
             known.append(cur_id)
     if not known:
-        msg = "currencies must contain at least one known merchant currency"
+        msg = tr("currencies must contain at least one known merchant currency")
         raise ValueError(msg)
     return known
 
@@ -554,6 +592,7 @@ def with_league_profiles(old: PoEMSettings, new: PoEMSettings) -> tuple[PoEMSett
 # - currency.leagues, active_league, league_chosen: the league list is a cache and a friend may play another league;
 #   autoupdate, separate_league_settings and league_profiles belong to how this PC keeps prices and settings.
 # - gui.position, size, start_with_windows, start_minimized, guide_seen: this PC's screen and start-up.
+# - gui.theme, accent, language: how this person likes the window to look and read.
 SHARED_FIELDS: dict[str, tuple[str, ...]] = {
     "logic": (*PRICING_FIELDS, "enter_after_calcprice"),
     "currency": ("currencies",),
@@ -621,9 +660,9 @@ def _error_reason(section: str, error: ValidationError) -> str:
     ctx = first.get("ctx") or {}
     kind = first["type"]
     if kind in {"less_than_equal", "less_than"}:
-        return f"{name} must be at most {ctx.get('le', ctx.get('lt'))}"
+        return tr("{name} must be at most {limit}", name=name, limit=ctx.get("le", ctx.get("lt")))
     if kind in {"greater_than_equal", "greater_than"}:
-        return f"{name} must be at least {ctx.get('ge', ctx.get('gt'))}"
+        return tr("{name} must be at least {limit}", name=name, limit=ctx.get("ge", ctx.get("gt")))
     if kind == "value_error":
         return str(ctx.get("error", first["msg"]))
     msg = str(first["msg"])
@@ -646,11 +685,11 @@ def _check_shared(merged: dict[str, BaseModel]) -> None:
     bound = [str(v) for v in merged["keys"].model_dump().values() if v]
     clash = next((v for v in bound if bound.count(v) > 1), None)
     if clash is not None:
-        msg = f"{clash.upper()} is set for two hotkeys"
+        msg = tr("{key} is set for two hotkeys", key=clash.upper())
         raise SharedSettingsError(msg)
     logic = cast("LogicSettings", merged["logic"])
     if logic.discount_percent > min(logic.max_actual_discount, logic.switch_currency_above):
-        msg = "the discount is above the largest cut or the switch point"
+        msg = tr("the discount is above the largest cut or the switch point")
         raise SharedSettingsError(msg)
 
 
@@ -670,13 +709,13 @@ def _load_mapping(path: Path) -> dict[str, Any]:
     try:
         raw = load(path.read_text(encoding="utf-8"), Loader=SafeLoader)
     except (OSError, UnicodeDecodeError) as e:
-        msg = "the file can't be read"
+        msg = tr("the file can't be read")
         raise SharedSettingsError(msg) from e
     except YAMLError as e:
-        msg = "it isn't a settings file"
+        msg = tr("it isn't a settings file")
         raise SharedSettingsError(msg) from e
     if not isinstance(raw, dict):
-        msg = "it isn't a settings file"
+        msg = tr("it isn't a settings file")
         raise SharedSettingsError(msg)
     return raw
 
@@ -704,13 +743,13 @@ def read_shared(path: Path, current: PoEMSettings) -> dict[str, dict[str, Any]]:
         if given is None:
             continue
         if not isinstance(given, dict):
-            msg = f"its {section} part isn't a list of settings"
+            msg = tr("its {section} part isn't a list of settings", section=section)
             raise SharedSettingsError(msg)
         picked = {name: given[name] for name in fields if name in given}
         if picked:
             changes[section] = picked
     if not changes:
-        msg = "it has no PoEMarcut settings in it"
+        msg = tr("it has no PoEMarcut settings in it")
         raise SharedSettingsError(msg)
     merged: dict[str, BaseModel] = {}
     for section, model in _SECTIONS.items():
@@ -767,8 +806,10 @@ class SettingsManager(QObject):
             raw, problem = _read_settings_file(path)
         except FileNotFoundError:
             logger.info("Settings file not found, creating %s with defaults", path)
-            self._persist_quietly(default_settings())
-            return default_settings()
+            fresh = first_run_settings()
+            logger.info("First run: language %s", fresh.gui.language)
+            self._persist_quietly(fresh)
+            return fresh
         except OSError:
             logger.exception("Error reading settings file; using defaults")
             return default_settings()

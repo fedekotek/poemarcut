@@ -107,8 +107,12 @@ class SingleInstance(QObject):
         """
         return self._server is not None and self._server.isListening()
 
-    def acquire(self) -> bool:
+    def acquire(self, wait_ms: int = 0) -> bool:
         """Take the lock and start listening for copies started later.
+
+        Args:
+            wait_ms (int): How long to wait for another copy to release the lock (a restart's new copy waits
+                for the old one); 0 to give up at once.
 
         Returns:
             bool: True if this is the only copy; False if another copy holds the lock.
@@ -116,7 +120,7 @@ class SingleInstance(QObject):
         """
         if self._lock.isLocked():
             return True
-        if not self._lock.tryLock(0):
+        if not self._lock.tryLock(max(0, wait_ms)):
             if self._lock.error() != QLockFile.LockError.LockFailedError:
                 # can't create the lock file at all (permissions, read-only folder): run rather than not start
                 logger.warning("Could not create the lock file in %s (%s); not checking for other copies", self.folder, self._lock.error())

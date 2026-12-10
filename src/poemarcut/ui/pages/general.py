@@ -6,6 +6,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import QFileDialog
 
 from poemarcut import settings, sound, startup
+from poemarcut.i18n import tr
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.pages.base import Page
 from poemarcut.ui.widgets import Panel, SettingRow, Toggle, button, controls
@@ -26,7 +27,7 @@ class WindowPage(Page):
             None
 
         """
-        super().__init__("General", "How PoEMarcut starts, sits on your desktop and lets you know what happened.")
+        super().__init__(tr("General"), tr("How PoEMarcut starts, sits on your desktop and lets you know what happened."))
         self.c = controller
         sm = controller.settings_manager
         g = sm.settings.gui
@@ -36,46 +37,46 @@ class WindowPage(Page):
         self.autostart = Toggle(checked=g.start_with_windows)
         self.toast = Toggle(checked=g.show_toast)
         self.rows: dict[str, SettingRow] = {}
-        auto_hint = "Open PoEMarcut in the tray, hotkeys on, when you sign in to Windows."
+        auto_hint = tr("Open PoEMarcut in the tray, hotkeys on, when you sign in to Windows.")
         if not startup.is_supported():
-            auto_hint = "Only available on Windows."
+            auto_hint = tr("Only available on Windows.")
             self.autostart.setEnabled(False)
         self.sounds = Toggle(checked=g.sounds)
 
-        self.section("Start-up")
+        self.section(tr("Start-up"))
         start = Panel()
-        self.rows["start_with_windows"] = start.add_row("Start with Windows", auto_hint, self.autostart)
+        self.rows["start_with_windows"] = start.add_row(tr("Start with Windows"), auto_hint, self.autostart)
         self.rows["start_minimized"] = start.add_row(
-            "Start in the tray",
-            "Open hidden, with hotkeys on. Click the tray icon when you want the window.",
+            tr("Start in the tray"),
+            tr("Open hidden, with hotkeys on. Click the tray icon when you want the window."),
             self.start_min,
         )
         self.add(start)
 
-        self.section("Window")
+        self.section(tr("Window"))
         window = Panel()
         self.rows["always_on_top"] = window.add_row(
-            "Always on top",
-            "Keep this window above the others. Over the game this only works in windowed or borderless mode.",
+            tr("Always on top"),
+            tr("Keep this window above the others. Over the game this only works in windowed or borderless mode."),
             self.on_top,
         )
         self.rows["minimize_to_tray"] = window.add_row(
-            "Minimize to tray",
-            "The \u2013 button tucks PoEMarcut into the tray instead of the taskbar. \u00d7 still quits.",
+            tr("Minimize to tray"),
+            tr("The \u2013 button tucks PoEMarcut into the tray instead of the taskbar. \u00d7 still quits."),
             self.to_tray,
         )
         self.add(window)
 
-        self.section("Feedback")
+        self.section(tr("Feedback"))
         feedback = Panel()
         self.rows["show_toast"] = feedback.add_row(
-            "Pop-ups",
-            "A small note by the cursor after each copy and new price. Problems pop up even with this off.",
+            tr("Pop-ups"),
+            tr("A small note by the cursor after each copy and new price. Problems pop up even with this off."),
             self.toast,
         )
         self.rows["sounds"] = feedback.add_row(
-            "Sounds",
-            "A soft click when a key worked and a low tone when it didn't. Useful in fullscreen, where pop-ups can't show.",
+            tr("Sounds"),
+            tr("A soft click when a key worked and a low tone when it didn't. Useful in fullscreen, where pop-ups can't show."),
             self.sounds,
         )
         self.add(feedback)
@@ -151,16 +152,18 @@ class WindowPage(Page):
             None
 
         """
-        self.section("Settings file")
+        self.section(tr("Settings file"))
         panel = Panel()
-        self.export_button = button("Export…", on_click=self._export_settings)
-        self.export_button.setToolTip("Save your settings to a file")
-        self.import_button = button("Import…", on_click=self._import_settings)
-        self.import_button.setToolTip("Load settings from a file, e.g. one a friend exported")
+        self.export_button = button(tr("Export…"), on_click=self._export_settings)
+        self.export_button.setToolTip(tr("Save your settings to a file"))
+        self.import_button = button(tr("Import…"), on_click=self._import_settings)
+        self.import_button.setToolTip(tr("Load settings from a file, e.g. one a friend exported"))
         self.rows["settings_file"] = panel.add_row(
-            "Share with a friend",
-            "Save your pricing, currencies, hotkeys and window choices to a file, or load someone else's. "
-            "League, delays, start-up and developer mode stay as they are.",
+            tr("Share with a friend"),
+            tr(
+                "Save your pricing, currencies, hotkeys and window choices to a file, or load someone else's. "
+                "League, delays, start-up and developer mode stay as they are."
+            ),
             controls(self.export_button, self.import_button),
         )
         self.add(panel)
@@ -173,7 +176,7 @@ class WindowPage(Page):
 
         """
         default = str(Path.home() / "poemarcut-settings.yaml")
-        name, _filter = QFileDialog.getSaveFileName(self, "Export settings", default, "Settings files (*.yaml *.json)")
+        name, _filter = QFileDialog.getSaveFileName(self, tr("Export settings"), default, f"{tr('Settings files')} (*.yaml *.json)")
         if not name:
             return
         path = Path(name) if Path(name).suffix else Path(name).with_suffix(".yaml")
@@ -181,9 +184,9 @@ class WindowPage(Page):
             self._sm.export_shared(path)
         except OSError:
             logger.exception("Couldn't export settings to %s.", path)
-            self.c.notify.emit(f"Couldn't save {path.name}.", "warn")
+            self.c.notify.emit(tr("Couldn't save {file}.", file=path.name), "warn")
             return
-        self.c.notify.emit(f"Settings saved to {path.name}.", "ok")
+        self.c.notify.emit(tr("Settings saved to {file}.", file=path.name), "ok")
 
     def _import_settings(self) -> None:
         """Ask for a settings file and import it; a bad file is refused and changes nothing.
@@ -193,7 +196,7 @@ class WindowPage(Page):
 
         """
         name, _filter = QFileDialog.getOpenFileName(
-            self, "Import settings", str(Path.home()), "Settings files (*.yaml *.yml *.json);;All files (*)"
+            self, tr("Import settings"), str(Path.home()), f"{tr('Settings files')} (*.yaml *.yml *.json);;{tr('All files')} (*)"
         )
         if not name:
             return
@@ -202,9 +205,9 @@ class WindowPage(Page):
             self._sm.import_shared(path)
         except settings.SharedSettingsError as e:
             logger.warning("Couldn't import settings from %s: %s", path, e)
-            self.c.notify.emit(f"Couldn't import {path.name}: {e}.", "warn")
+            self.c.notify.emit(tr("Couldn't import {file}: {reason}.", file=path.name, reason=e), "warn")
             return
-        self.c.notify.emit(f"Settings imported from {path.name}.", "ok")
+        self.c.notify.emit(tr("Settings imported from {file}.", file=path.name), "ok")
 
 
 __all__ = ["WindowPage"]

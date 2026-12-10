@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+from poemarcut.history import short_month
+from poemarcut.i18n import tr
 from poemarcut.keyboard import currency_name
 
 MINUS = "\u2212"  # typographic minus for cuts, e.g. "\u221210%"
@@ -68,14 +70,14 @@ def fmt_age(seconds: float | None) -> str:
 
     """
     if seconds is None:
-        return "never"
+        return tr("never")
     if seconds < 60:  # noqa: PLR2004
-        return "just now"
+        return tr("just now")
     if seconds < 3600:  # noqa: PLR2004
-        return f"{int(seconds // 60)} min ago"
+        return tr("{n} min ago", n=int(seconds // 60))
     if seconds < 86400:  # noqa: PLR2004
-        return f"{int(seconds // 3600)} h ago"
-    return f"{int(seconds // 86400)} d ago"
+        return tr("{n} h ago", n=int(seconds // 3600))
+    return tr("{n} d ago", n=int(seconds // 86400))
 
 
 def local_time(ts: float) -> datetime | None:
@@ -94,6 +96,19 @@ def local_time(ts: float) -> datetime | None:
         return None
 
 
+def day_month(when: datetime) -> str:
+    """Format a date as day and short month, e.g. "8 Dec" ("8 dic" in Spanish).
+
+    Args:
+        when (datetime): The date.
+
+    Returns:
+        str: Day and month.
+
+    """
+    return f"{when.day} {short_month(when)}"
+
+
 def clock(ts: float) -> str:
     """Format a Unix time as "14:02" (with the date when it isn't today).
 
@@ -109,4 +124,4 @@ def clock(ts: float) -> str:
         return ""
     if when.date() == datetime.now().date():  # noqa: DTZ005
         return when.strftime("%H:%M")
-    return f"{when.day} {when.strftime('%b')} {when.strftime('%H:%M')}"
+    return f"{day_month(when)} {when.strftime('%H:%M')}"

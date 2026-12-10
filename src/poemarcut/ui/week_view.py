@@ -15,7 +15,15 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
-from poemarcut.history import WEEK_DAYS, Day, Week, day_label
+from poemarcut.history import (
+    WEEK_DAYS,
+    Day,
+    Week,
+    day_label,
+    short_month,
+    short_weekday,
+)
+from poemarcut.i18n import tr, trn
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import short_name
@@ -37,7 +45,7 @@ def bar_label(day: date, today: date) -> str:
         str: "Today", or the short weekday, e.g. "Mon".
 
     """
-    return "Today" if day == today else day.strftime("%a")
+    return tr("Today") if day == today else short_weekday(day)
 
 
 def day_tip(day: Day, today: date) -> str:
@@ -51,11 +59,11 @@ def day_tip(day: Day, today: date) -> str:
         str: Two lines, e.g. "Monday, 7 Dec" and "12 reprices · 0.84 Divine given up".
 
     """
-    head = f"{day_label(day.day, today)}, {day.day.day} {day.day.strftime('%b')}"
+    head = f"{day_label(day.day, today)}, {day.day.day} {short_month(day.day)}"
     if not day.reprices:
-        return f"{head}\nNo reprices"
-    noun = "reprice" if day.reprices == 1 else "reprices"
-    return f"{head}\n{compact(day.reprices)} {noun} · {fmt_value(day.value_cut)} given up"
+        return f"{head}\n{tr('No reprices')}"
+    count = trn("{count} reprice", "{count} reprices", day.reprices, count=compact(day.reprices))
+    return f"{head}\n{count} · {tr('{value} given up', value=fmt_value(day.value_cut))}"
 
 
 def cut_rows(week: Week, limit: int = CUT_ROWS) -> list[tuple[str | None, int]]:
@@ -132,7 +140,10 @@ class WeekView(QWidget):
         self.setVisible(bool(self.c.history.entries))
         self.setFixedHeight(self.HEIGHT if self.week.reprices else self.EMPTY_HEIGHT)
         self.setAccessibleDescription(
-            "; ".join(f"{bar_label(d.day, self.today)}: {d.reprices} reprices, {fmt_value(d.value_cut)} given up" for d in self.week.days)
+            "; ".join(
+                tr("{day}: {count}, {value} given up", day=bar_label(d.day, self.today), count=trn("{count} reprice", "{count} reprices", d.reprices, count=d.reprices), value=fmt_value(d.value_cut))
+                for d in self.week.days
+            )
         )
         if self._hover is not None:
             self.show_tip(self._hover)
@@ -251,21 +262,22 @@ class WeekView(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = float(self.width()), float(self.height())
         theme.panel(p, QRectF(self.rect()))
-        theme.text(p, 16, 25, "This week", font(13, QFont.Weight.Medium), theme.INK)
+        theme.text(p, 16, 25, tr("This week"), font(13, QFont.Weight.Medium), theme.INK)
         week = self.week
         if not week.reprices:
             self._bars = []
-            theme.text(p, 16, 44, f"No reprices in the last {WEEK_DAYS} days.", font(12), theme.INK3)
+            theme.text(p, 16, 44, tr("No reprices in the last {days} days.", days=WEEK_DAYS), font(12), theme.INK3)
             p.end()
             return
         split = round(w * self.SPLIT)
-        noun = "reprice" if week.reprices == 1 else "reprices"
-        summary = f"{fmt_value(week.value_cut)} given up · {compact(week.reprices)} {noun}"
+        count = trn("{count} reprice", "{count} reprices", week.reprices, count=compact(week.reprices))
+        summary = f"{tr('{value} given up', value=fmt_value(week.value_cut))} · {count}"
         f = font(12)
         fm = QFontMetricsF(f)
         room = max(0.0, split - 32)
-        if fm.horizontalAdvance(f"{summary} in the last {WEEK_DAYS} days") <= room:
-            summary += f" in the last {WEEK_DAYS} days"
+        longer = f"{summary} {tr('in the last {days} days', days=WEEK_DAYS)}"
+        if fm.horizontalAdvance(longer) <= room:
+            summary = longer
         summary = fm.elidedText(summary, Qt.TextElideMode.ElideRight, room)
         theme.text(p, 16, 42, summary, f, theme.INK3)
         self._paint_chart(p, QRectF(16, self.TOP, split - 32, h - self.TOP - 12))
@@ -346,11 +358,11 @@ class WeekView(QWidget):
             None
 
         """
-        theme.text(p, left, 25, "Cut most", font(13, QFont.Weight.Medium), theme.INK)
-        theme.text(p, left, 42, "By listing currency", font(12), theme.INK3)
+        theme.text(p, left, 25, tr("Cut most"), font(13, QFont.Weight.Medium), theme.INK)
+        theme.text(p, left, 42, tr("By listing currency"), font(12), theme.INK3)
         rows = cut_rows(self.week)
         if not rows:
-            theme.text(p, left, self.TOP + self.ROW_H / 2 + 4.5, "No currencies known", font(12), theme.INK3)
+            theme.text(p, left, self.TOP + self.ROW_H / 2 + 4.5, tr("No currencies known"), font(12), theme.INK3)
             return
         f_name = font(12.5)
         f_count = font(12.5, QFont.Weight.Medium, tnum=True)
@@ -363,7 +375,7 @@ class WeekView(QWidget):
             base = cy + 4.5
             if cid is not None:
                 draw_orb(p, self.c.icons, cid, left + 8, cy, 16)
-            name = short_name(cid) if cid is not None else "Other"
+            name = short_name(cid) if cid is not None else tr("Other")
             name = QFontMetricsF(f_name).elidedText(name, Qt.TextElideMode.ElideRight, name_w)
             theme.text(p, left + 22, base, name, f_name, theme.INK if cid is not None else theme.INK2)
             theme.text(p, count_x, base, compact(count), f_count, theme.INK, "r")

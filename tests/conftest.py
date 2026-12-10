@@ -8,6 +8,7 @@ import tempfile
 os.environ["POEMARCUT_HOME"] = tempfile.mkdtemp(prefix="poemarcut-tests-")
 
 import sys
+from collections.abc import Iterator
 
 import pytest
 from PyQt6.QtWidgets import QApplication
@@ -26,7 +27,33 @@ def _shared_settings_manager() -> None:
     """
     from poemarcut import settings  # noqa: PLC0415
 
-    settings.get_settings_manager()
+    # A first run picks Spanish on a Spanish system; tests expect English whatever the machine's locale.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "system_language", lambda _locale=None: "en")
+        settings.get_settings_manager()
+
+
+@pytest.fixture(autouse=True)
+def _english(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run every test in English, and switch back to it afterwards.
+
+    Tests assert the English texts; a test that switches to Spanish can't leak it into the next one. A
+    settings file made by a test is a first run, which would pick Spanish on a Spanish PC, so the system
+    language reads as English too (tests/test_language.py imports the real check to test it).
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Patcher.
+
+    Yields:
+        None
+
+    """
+    from poemarcut import i18n, settings  # noqa: PLC0415
+
+    monkeypatch.setattr(settings, "system_language", lambda _locale=None: i18n.ENGLISH)
+    i18n.set_language(i18n.ENGLISH)
+    yield
+    i18n.set_language(i18n.ENGLISH)
 
 
 @pytest.fixture(autouse=True)

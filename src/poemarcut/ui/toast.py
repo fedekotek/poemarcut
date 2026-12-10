@@ -31,6 +31,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QWidget
 
 from poemarcut.history import STUCK_AFTER, Stats
+from poemarcut.i18n import N_, tr, trn
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.fmt import MINUS, fmt_age, short_name
@@ -59,8 +60,8 @@ def times_text(times: int) -> str:
 
     """
     if times == 1:
-        return "once"
-    return "twice" if times == 2 else f"{times} times"  # noqa: PLR2004
+        return tr("once")
+    return tr("twice") if times == 2 else tr("{n} times", n=times)  # noqa: PLR2004
 
 
 def lowered_text(times: int) -> str:
@@ -75,7 +76,7 @@ def lowered_text(times: int) -> str:
     """
     if times < 2:  # noqa: PLR2004
         return ""
-    return f"lowered {times_text(times)}"
+    return tr("lowered {times}", times=times_text(times))
 
 
 def memory_text(times: int, last_at: float | None, now: float | None = None) -> str:
@@ -92,12 +93,14 @@ def memory_text(times: int, last_at: float | None, now: float | None = None) -> 
     """
     if times < 1:
         return ""
-    text = f"lowered {times_text(times)}"
+    text = tr("lowered {times}", times=times_text(times))
     if last_at is None:
         return text
-    ago = fmt_age(max(0.0, (time.time() if now is None else now) - last_at))
-    last = "" if times == 1 or ago == "just now" else "last "  # "lowered once \u00b7 last 2 d ago" says "last" twice
-    return f"{text} \u00b7 {last}{ago}"
+    seconds = max(0.0, (time.time() if now is None else now) - last_at)
+    ago = fmt_age(seconds)
+    if times > 1 and seconds >= 60:  # noqa: PLR2004 - "lowered once \u00b7 last 2 d ago" says "last" twice, "last just now" reads oddly
+        ago = tr("last {age}", age=ago)
+    return f"{text} \u00b7 {ago}"
 
 
 def count_style(times: int) -> tuple[QFont, QColor]:
@@ -233,7 +236,7 @@ class Toast(QWidget):
         if ev.kind == "repriced":
             cut = f"{MINUS}{ev.cut_percent:.0f}%" if ev.cut_percent is not None else ""
             if ev.old_currency is None:
-                cut = f"{cut}  \u00b7  currency not copied" if cut else "currency not copied"
+                cut = f"{cut}  \u00b7  {tr('currency not copied')}" if cut else tr("currency not copied")
             parts = [
                 (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, tnum=True), INK2),
                 (self._amount(ev.new_price, ev.new_currency), ev.new_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
@@ -245,7 +248,7 @@ class Toast(QWidget):
             return parts
         if ev.kind == "copied":
             parts = [
-                ("Copied", None, font(13.5), INK2),
+                (tr("Copied"), None, font(13.5), INK2),
                 (self._amount(ev.old_price, ev.old_currency), ev.old_currency, font(13.5, QFont.Weight.Medium, tnum=True), INK),
                 (ev.item_name or "", None, font(12.5), INK3),
             ]
@@ -348,6 +351,23 @@ class Toast(QWidget):
 
 
 MIN_SHOWN_VALUE = 0.01  # Divine; less than this isn't worth a mention in the quit summary
+STRESS = "\x00"  # stands in for the stressed number while a translated sentence is split around it
+
+
+def stressed(sentence: str, **number: str) -> list[tuple[str, bool]]:
+    """Split a translated sentence around its number, so the number can be drawn stressed wherever the language puts it.
+
+    Args:
+        sentence (str): The translated sentence, with `STRESS` where the number goes.
+        **number (str): The one number to put there, by its placeholder name.
+
+    Returns:
+        list[tuple[str, bool]]: Segments and whether each is the number, e.g. [("42", True), (" items lowered", False)].
+
+    """
+    (value,) = number.values()
+    before, _sep, after = sentence.partition(STRESS)
+    return [(text, i == 1) for i, text in enumerate((before, value, after)) if text]
 
 
 def summary_segments(stats: Stats) -> list[list[tuple[str, bool]]]:
@@ -362,11 +382,11 @@ def summary_segments(stats: Stats) -> list[list[tuple[str, bool]]]:
 
     """
     count = stats.session
-    pieces = [[(f"{count:,}", True), (" item lowered" if count == 1 else " items lowered", False)]]
+    pieces = [stressed(trn("{count} item lowered", "{count} items lowered", count, count=STRESS), count=f"{count:,}")]
     if stats.value_cut_session >= MIN_SHOWN_VALUE:
-        pieces.append([(fmt_value(stats.value_cut_session), True), (" given up", False)])
+        pieces.append(stressed(tr("{value} given up", value=STRESS), value=fmt_value(stats.value_cut_session)))
     if stats.avg_scope == "session" and stats.avg_cut is not None:
-        pieces.append([("average cut ", False), (f"{stats.avg_cut:.0f}%", True)])
+        pieces.append(stressed(tr("average cut {percent}", percent=STRESS), percent=f"{stats.avg_cut:.0f}%"))
     return pieces
 
 
@@ -380,7 +400,8 @@ def summary_text(stats: Stats) -> str:
         str: e.g. "This session: 42 items lowered \u00b7 1.30 Divine given up \u00b7 average cut 12%".
 
     """
-    return "This session: " + " \u00b7 ".join("".join(text for text, _ in piece) for piece in summary_segments(stats))
+    line = " \u00b7 ".join("".join(text for text, _ in piece) for piece in summary_segments(stats))
+    return tr("This session: {summary}", summary=line)
 
 
 class SessionSummary(QWidget):
@@ -388,8 +409,8 @@ class SessionSummary(QWidget):
 
     clicked = pyqtSignal()
 
-    TITLE = "This session"
-    HINT = "PoEMarcut is closing \u00b7 click to skip"
+    TITLE = N_("This session")
+    HINT = N_("PoEMarcut is closing \u00b7 click to skip")
     LINE_GAP = 22  # from the title's baseline to the numbers' baseline
 
     def __init__(self) -> None:
@@ -446,7 +467,7 @@ class SessionSummary(QWidget):
         """
         self.pieces = summary_segments(stats)
         title, _strong, _plain = self._fonts()
-        header = QFontMetricsF(title).horizontalAdvance(self.TITLE) + 24 + QFontMetricsF(font(11.5)).horizontalAdvance(self.HINT)
+        header = QFontMetricsF(title).horizontalAdvance(tr(self.TITLE)) + 24 + QFontMetricsF(font(11.5)).horizontalAdvance(tr(self.HINT))
         width = int(max(self._line_width(), header)) + 2 * PAD_X + 12
         height = 2 * PAD_Y + self.LINE_GAP + 22
         self.resize(width, height)
@@ -487,8 +508,8 @@ class SessionSummary(QWidget):
         title, strong, plain = self._fonts()
         x = r.left() + PAD_X
         top = r.top() + PAD_Y + 12
-        theme.text(p, x, top, self.TITLE, title, INK2)
-        theme.text(p, r.right() - PAD_X, top, self.HINT, font(11.5), INK3, align="r")
+        theme.text(p, x, top, tr(self.TITLE), title, INK2)
+        theme.text(p, r.right() - PAD_X, top, tr(self.HINT), font(11.5), INK3, align="r")
         y = top + self.LINE_GAP
         for i, piece in enumerate(self.pieces):
             if i:

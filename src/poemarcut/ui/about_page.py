@@ -4,7 +4,8 @@ from PyQt6.QtCore import QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QFont, QPainter, QPaintEvent, QPen
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
-from poemarcut import __version__, paths, update
+from poemarcut import __version__, i18n, paths, update
+from poemarcut.i18n import N_, tr
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import clock
 from poemarcut.ui.pages import Page
@@ -13,61 +14,63 @@ from poemarcut.ui.widgets import Label, Panel, button, controls
 
 # Quoted word for word from GGG's developer docs ("API Policies and Third-Party Requirements"),
 # each with how PoEMarcut follows it. Notes name the user's keys: {copy}, {open} and {price} are filled in.
+# The quotes stay in English in every language (never pass them to tr); the notes are translated.
 POLICY_QUOTES: tuple[tuple[str, str], ...] = (
     (
         (
             "Macros must be invoked manually by the user (automated invocations such as but not limited to: timers, "
             "reacting to file changes, or from reading the screen are not allowed)."
         ),
-        "You press every key. PoEMarcut has no timers or auto-repeat and never watches the screen.",
+        N_("You press every key. PoEMarcut has no timers or auto-repeat and never watches the screen."),
     ),
     (
         "Each macro invocation must have one set function (it cannot cycle between actions).",
-        "{copy} always copies the item, {open} always opens the price dialog, {price} always sets the new price.",
+        N_("{copy} always copies the item, {open} always opens the price dialog, {price} always sets the new price."),
     ),
     (
         (
             "The resulting function may only perform one action that interacts with the game "
             "(sending a single chat message or command counts as one action)."
         ),
-        (
+        N_(
             "That's why copying, opening the dialog and repricing are three separate keys. {price} fills in and confirms "
             "one price for one item, the way one chat message is typed and sent."
         ),
     ),
     (
         "Reading from the screen or clipboard may only be performed once per manual key press.",
-        "{copy} and {price} each read the clipboard once. Nothing reads the screen or the game's memory.",
+        N_("{copy} and {price} each read the clipboard once. Nothing reads the screen or the game's memory."),
     ),
     (
         (
             "Introducing features against these guidelines or our Terms of Use can result in account termination "
             "for you as well as your users."
         ),
-        (
+        N_(
             "Out of the box every key does one action. Developer mode (on the Hotkeys page, off unless you turn it on) "
             "puts three into one key, against these rules, at your own risk. Nothing in PoEMarcut runs on its own."
         ),
     ),
 )
-GGG_NOTICE = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+GGG_NOTICE = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."  # always in English, as GGG words it
 RESTART_DELAY_MS = 600  # long enough to read "Restarting…" before the window closes
 MB = 1024 * 1024
-BUSY_TEXTS = ("Update now", "Downloading…", "Restarting…")  # the update button is sized to fit each
+BUSY_TEXTS = (N_("Update now"), N_("Downloading…"), N_("Restarting…"))  # the update button is sized to fit each
 
 
 def policy_note(note: str, controller: Controller) -> str:
     """Fill the user's hotkeys into a policy note.
 
     Args:
-        note (str): Note from `POLICY_QUOTES`, with {copy}, {open} and {price} placeholders.
+        note (str): Note from `POLICY_QUOTES` (English), with {copy}, {open} and {price} placeholders.
         controller (Controller): App state, for the bound keys.
 
     Returns:
         str: The note with key names, e.g. "F1 always copies the item, ...".
 
     """
-    return note.format(
+    return tr(
+        note,
         copy=controller.key("copyitem_key"),
         open=controller.key("rightclick_key"),
         price=controller.key("calcprice_key"),
@@ -86,7 +89,7 @@ def download_text(done: int, total: int) -> str:
 
     """
     total_mb = max(1, round(total / MB))
-    return f"Downloading {min(total_mb, done // MB)} of {total_mb} MB"
+    return tr("Downloading {done} of {total} MB", done=min(total_mb, done // MB), total=total_mb)
 
 
 def update_hint(  # noqa: PLR0911 - one sentence per state
@@ -111,24 +114,24 @@ def update_hint(  # noqa: PLR0911 - one sentence per state
 
     """
     if restarting:
-        return "Restarting…", "new"
+        return tr("Restarting…"), "new"
     if download is not None:
         return download_text(*download), "new"
     if checking:
-        return "Checking GitHub for a newer version…", "muted"
+        return tr("Checking GitHub for a newer version…"), "muted"
     if result is None:
-        return "Not checked yet.", "muted"
+        return tr("Not checked yet."), "muted"
     at = clock(result.checked_at)
     if result.state == update.AVAILABLE:
         version = result.latest.lstrip("vV") if result.latest else "?"
         if install_failed:
-            return f"Couldn't update from the app. Get version {version} from the release page.", "warn"
-        return f"Version {version} is out. You have {__version__}.", "new"
+            return tr("Couldn't update from the app. Get version {version} from the release page.", version=version), "warn"
+        return tr("Version {version} is out. You have {current}.", version=version, current=__version__), "new"
     if result.state == update.LATEST:
-        return f"You're on the latest version. Checked at {at}.", "ok"
+        return tr("You're on the latest version. Checked at {time}.", time=at), "ok"
     if result.state == update.NO_RELEASES:
-        return f"No releases on GitHub yet, so there's nothing newer. Checked at {at}.", "muted"
-    return f"Couldn't reach GitHub. Checked at {at}.", "warn"
+        return tr("No releases on GitHub yet, so there's nothing newer. Checked at {time}.", time=at), "muted"
+    return tr("Couldn't reach GitHub. Checked at {time}.", time=at), "warn"
 
 
 class QuoteRow(QWidget):
@@ -217,63 +220,74 @@ class AboutPage(Page):
             None
 
         """
-        super().__init__("About", "PoEMarcut for Path of Exile 2.")
+        super().__init__(tr("About"), tr("PoEMarcut for Path of Exile 2."))
         self.c = controller
 
         app = Panel()
-        self.check_button = button("Check for updates", on_click=controller.check_update)
-        self.whats_new_button = button("What's new", on_click=lambda: _open(update.GITHUB_RELEASE_URL))
+        self.check_button = button(tr("Check for updates"), on_click=controller.check_update)
+        self.whats_new_button = button(tr("What's new"), on_click=lambda: _open(update.GITHUB_RELEASE_URL))
         self.whats_new_button.setVisible(False)
         # "Update now" when this copy can replace itself (poemarcut.exe on Windows), else "Open release page".
-        self.download_button = button("Update now", primary=True, on_click=self._update_now)
+        self.download_button = button(tr("Update now"), primary=True, on_click=self._update_now)
         self.download_button.setVisible(False)
         widths = []
         for text in BUSY_TEXTS:  # keep the button from jumping as its text changes
-            self.download_button.setText(text)
+            self.download_button.setText(tr(text))
             widths.append(self.download_button.sizeHint().width())
         self.download_button.setMinimumWidth(max(widths))
-        self.version_row = app.add_row(f"Version {__version__}", "", controls(self.check_button, self.whats_new_button, self.download_button))
-        app.add_row(
-            "Source code",
-            "github.com/fedekotek/poemarcut. This fork is Path of Exile 2 only.",
-            button("Open on GitHub", on_click=lambda: _open(update.GITHUB_REPO_URL)),
+        self.version_row = app.add_row(
+            tr("Version {version}", version=__version__), "", controls(self.check_button, self.whats_new_button, self.download_button)
         )
         app.add_row(
-            "Original project",
-            "A fork of PoEMarcut by cdrg (github.com/cdrg/poemarcut). Thanks for the groundwork.",
-            button("View original", on_click=lambda: _open(update.UPSTREAM_REPO_URL)),
+            tr("Source code"),
+            tr("github.com/fedekotek/poemarcut. This fork is Path of Exile 2 only."),
+            button(tr("Open on GitHub"), on_click=lambda: _open(update.GITHUB_REPO_URL)),
         )
         app.add_row(
-            "License",
-            "Free software under GPLv3, like the original. Modified by fedekotek, 2026.",
-            button("View license", on_click=lambda: _open(update.LICENSE_URL)),
+            tr("Original project"),
+            tr("A fork of PoEMarcut by cdrg (github.com/cdrg/poemarcut). Thanks for the groundwork."),
+            button(tr("View original"), on_click=lambda: _open(update.UPSTREAM_REPO_URL)),
         )
-        folder = button("Open folder", on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.app_dir()))))
-        app.add_row("Settings, history and log", str(paths.app_dir()), folder)
+        app.add_row(
+            tr("License"),
+            tr("Free software under GPLv3, like the original. Modified by fedekotek, 2026."),
+            button(tr("View license"), on_click=lambda: _open(update.LICENSE_URL)),
+        )
+        folder = button(tr("Open folder"), on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.app_dir()))))
+        app.add_row(tr("Settings, history and log"), str(paths.app_dir()), folder)
         self.add(app)
 
         policy = Panel()
         policy.add(
             TextRow(
-                "Is this allowed?",
-                "PoEMarcut is built to follow the rules Grinding Gear Games sets for third-party tools. GGG hasn't "
-                "reviewed or approved it, so this is our reading of their policy, quoted word for word below. "
-                "Use it at your own risk.",
+                tr("Is this allowed?"),
+                tr(
+                    "PoEMarcut is built to follow the rules Grinding Gear Games sets for third-party tools. GGG hasn't "
+                    "reviewed or approved it, so this is our reading of their policy, quoted word for word below. "
+                    "Use it at your own risk."
+                ),
             )
         )
-        self.dev_row = policy.add_row("Developer mode is on", "", button("Turn off", on_click=self._turn_off_dev_mode))
+        self.dev_row = policy.add_row(tr("Developer mode is on"), "", button(tr("Turn off"), on_click=self._turn_off_dev_mode))
         self.dev_row.label.set_color(AMBER)
         self.quotes = [policy.add(QuoteRow(q, policy_note(n, controller))) for q, n in POLICY_QUOTES]
         policy.add_row(
-            "Source",
-            "GGG developer docs, “API Policies and Third-Party Requirements”.",
-            button("Read GGG's policy", on_click=lambda: _open(update.GGG_POLICY_URL)),
+            tr("Source"),
+            tr("GGG developer docs, “API Policies and Third-Party Requirements”."),
+            button(tr("Read GGG's policy"), on_click=lambda: _open(update.GGG_POLICY_URL)),
         )
         self.notice = Label(GGG_NOTICE, size=12, color=INK3)
         notice_row = QWidget()
         nl = QVBoxLayout(notice_row)
         nl.setContentsMargins(16, 12, 16, 12)
+        nl.setSpacing(3)
         nl.addWidget(self.notice)
+        # GGG's line stays as they word it; other languages add theirs underneath.
+        self.notice_translation: Label | None = None
+        if i18n.language() != i18n.ENGLISH:
+            self.notice_translation = Label(tr("This product isn't affiliated with or endorsed by Grinding Gear Games in any way."), size=12, color=INK3)
+            self.notice_translation.setWordWrap(True)
+            nl.addWidget(self.notice_translation)
         policy.add(notice_row)
         self.add(policy)
         self.finish()
@@ -317,8 +331,10 @@ class AboutPage(Page):
         self.dev_row.setVisible(on)
         if on:
             self.dev_row.hint.setText(
-                f"{str(settings.keys.combo_key).upper()} copies, opens and reprices in one press, which breaks the "
-                "third and fourth rules below. Your account can be banned for it."
+                tr(
+                    "{key} copies, opens and reprices in one press, which breaks the third and fourth rules below. Your account can be banned for it.",
+                    key=str(settings.keys.combo_key).upper(),
+                )
             )
             self.dev_row.hint.setVisible(True)
 
@@ -356,17 +372,17 @@ class AboutPage(Page):
         busy = c.downloading_update or c.restarting_for_update
         self.check_button.setVisible(not available)  # a newer version is already known; updating is the action now
         self.check_button.setEnabled(not c.checking_update)
-        self.check_button.setText("Checking…" if c.checking_update else "Check for updates")
+        self.check_button.setText(tr("Checking…") if c.checking_update else tr("Check for updates"))
         self.whats_new_button.setVisible(available and installable)
         self.download_button.setVisible(available)
         self.download_button.setEnabled(not busy)
         _set_primary(self.download_button, primary=not busy)  # the theme has no disabled look for primary buttons
         if c.restarting_for_update:
-            self.download_button.setText("Restarting…")
+            self.download_button.setText(tr("Restarting…"))
         elif c.downloading_update:
-            self.download_button.setText("Downloading…")
+            self.download_button.setText(tr("Downloading…"))
         else:
-            self.download_button.setText("Update now" if installable else "Open release page")
+            self.download_button.setText(tr("Update now") if installable else tr("Open release page"))
 
     def _update_now(self) -> None:
         """Start the update, or open the release page when this copy can't update itself.

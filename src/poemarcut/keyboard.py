@@ -18,6 +18,7 @@ from pynput.keyboard import Key, KeyCode, Listener
 from poemarcut import constants, currency, settings
 from poemarcut.focus import is_poe_game_window
 from poemarcut.hotkeys import key_label, keyorkeycode_from_str
+from poemarcut.i18n import tr
 from poemarcut.item import Item, parse_int_price
 from poemarcut.logic import FloorStop, reprice_with
 
@@ -367,7 +368,23 @@ def _key_name(setting: str) -> str:
     try:
         return key_label(str(getattr(settings.settings_manager.settings.keys, setting)))
     except AttributeError:
-        return {"copyitem_key": "F1", "rightclick_key": "F2", "calcprice_key": "F3"}.get(setting, "the key")
+        return {"copyitem_key": "F1", "rightclick_key": "F2", "calcprice_key": "F3"}.get(setting) or tr("the key")
+
+
+def _floor_message(item_name: str | None, floor: str) -> str:
+    """Say that an item is already at the user's price floor.
+
+    Args:
+        item_name (str | None): The item's name, if F1 copied one.
+        floor (str): The floor, e.g. "1 Exalted Orb".
+
+    Returns:
+        str: e.g. "Grim Bane is at your floor (1 Exalted Orb). Vendor it or keep the price."
+
+    """
+    if item_name:
+        return tr("{item} is at your floor ({floor}). Vendor it or keep the price.", item=item_name, floor=floor)
+    return tr("This item is at your floor ({floor}). Vendor it or keep the price.", floor=floor)
 
 
 def _is_price_box_text(text: str) -> bool:
@@ -407,7 +424,7 @@ def _handle_copy_item() -> None:
         _emit(
             HotkeyEvent(
                 kind="copied",
-                message=f"Copied {note.price} {currency_name(note.currency)}",
+                message=tr("Copied {price} {currency}", price=note.price, currency=currency_name(note.currency)),
                 item_name=item.name,
                 old_price=note.price,
                 old_currency=note.currency,
@@ -418,12 +435,14 @@ def _handle_copy_item() -> None:
         _last_price, _last_type, _last_item_name = None, None, None
     item_name = None
     if _is_price_box_text(text):
-        message = f"{_key_name('copyitem_key')} copied the price box. Press it on the item before opening the price dialog."
+        message = tr("{key} copied the price box. Press it on the item before opening the price dialog.", key=_key_name("copyitem_key"))
     elif item is None:
-        message = f"{_key_name('copyitem_key')} didn't copy an item. Hover the item first, with the price dialog closed."
+        message = tr("{key} didn't copy an item. Hover the item first, with the price dialog closed.", key=_key_name("copyitem_key"))
+    elif item.name:
+        item_name = item.name
+        message = tr("{item} has no price yet. {key} only reads listed items.", item=item.name, key=_key_name("copyitem_key"))
     else:
-        item_name = item.name or None
-        message = f"{item.name or 'This item'} has no price yet. {_key_name('copyitem_key')} only reads listed items."
+        message = tr("This item has no price yet. {key} only reads listed items.", key=_key_name("copyitem_key"))
     logger.warning("%s Clipboard was %r.", message, text[:80])
     _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
 
@@ -506,19 +525,21 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
         try:
             copied_price = parse_int_price(raw_clip)
         except ValueError:
-            message = f"No price to lower. Open the price dialog ({_key_name('rightclick_key')}) first."
+            message = tr("No price to lower. Open the price dialog ({key}) first.", key=_key_name("rightclick_key"))
             logger.warning("%s Clipboard was '%s'.", message, raw_clip)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
 
         if last_price is not None and last_price != copied_price:
-            message = f"Price box says {copied_price}, but {_key_name('copyitem_key')} copied {last_price}. Copy this item first."
+            message = tr(
+                "Price box says {box}, but {key} copied {copied}. Copy this item first.", box=copied_price, key=_key_name("copyitem_key"), copied=last_price
+            )
             logger.warning(message)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
 
         if copied_price < 1:
-            message = "Price box says 0, so there's nothing to lower."
+            message = tr("Price box says 0, so there's nothing to lower.")
             logger.warning("%s Clipboard was '%s'.", message, raw_clip)
             _emit(HotkeyEvent(kind="error", message=message, item_name=item_name))
             return
@@ -532,21 +553,28 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
         # The same call the window's previews make (Controller.preview_outcome).
         reprice = reprice_with(logic_settings, price=copied_price, currency=last_cur_type, currencies=currencies, rate=prices.rate)
         if isinstance(reprice, FloorStop):
-            floor_text = f"{reprice.floor} {currency_name(reprice.currency)}"
-            message = f"{item_name or 'This item'} is at your floor ({floor_text}). Vendor it or keep the price."
+            message = _floor_message(item_name, f"{reprice.floor} {currency_name(reprice.currency)}")
             logger.info("%s Price box was %d %s.", message, copied_price, last_cur_type)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
         if reprice is None:
             if copied_price == 1 and last_cur_type is None:
-                message = f"Can't lower a price of 1 without its currency. Press {_key_name('copyitem_key')} on the item before {_key_name('rightclick_key')}."
+                message = tr(
+                    "Can't lower a price of 1 without its currency. Press {copy_key} on the item before {open_key}.",
+                    copy_key=_key_name("copyitem_key"),
+                    open_key=_key_name("rightclick_key"),
+                )
             elif copied_price == 1 and known_currency is None:
-                message = f"{currency_name(last_cur_type)} isn't in your currency list, so 1 can't be converted."
+                message = tr("{currency} isn't in your currency list, so 1 can't be converted.", currency=currency_name(last_cur_type))
             elif known_currency is not None and not prices.has_prices:
-                message = f"Can't lower {copied_price} {currency_name(last_cur_type)} yet: no currency prices. Refresh prices in PoEMarcut."
+                message = tr(
+                    "Can't lower {price} {currency} yet: no currency prices. Refresh prices in PoEMarcut.",
+                    price=copied_price,
+                    currency=currency_name(last_cur_type),
+                )
             else:
-                cur_text = f" {currency_name(last_cur_type)}" if last_cur_type else ""
-                message = f"Can't lower {copied_price}{cur_text} within your {logic_settings.max_actual_discount}% largest cut."
+                amount = f"{copied_price} {currency_name(last_cur_type)}" if last_cur_type else str(copied_price)
+                message = tr("Can't lower {price} within your {cut}% largest cut.", price=amount, cut=logic_settings.max_actual_discount)
             logger.info(message)
             _emit(HotkeyEvent(kind="warning", message=message, item_name=item_name))
             return
@@ -568,7 +596,7 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
             _emit(
                 HotkeyEvent(
                     kind="warning",
-                    message=f"Pasted {reprice.price}, but couldn't pick {currency_name(new_currency)} in the dropdown.",
+                    message=tr("Pasted {price}, but couldn't pick {currency} in the dropdown.", price=reprice.price, currency=currency_name(new_currency)),
                     item_name=item_name,
                 ),
             )
@@ -801,8 +829,8 @@ def on_release(
         return _dispatch(pressed, settings_manager)
     except pyautogui.FailSafeException:
         logger.exception("pyautogui's fail-safe stopped a hotkey: the mouse was in a corner of the screen.")
-        _emit(HotkeyEvent(kind="error", message="Stopped: the mouse was in a corner of the screen. Move it away and press the key again."))
+        _emit(HotkeyEvent(kind="error", message=tr("Stopped: the mouse was in a corner of the screen. Move it away and press the key again.")))
     except Exception:  # any failure must reach the user as a pop-up, and never stop the hotkeys
         logger.exception("Error handling key release event.")
-        _emit(HotkeyEvent(kind="error", message="Something went wrong. Details are in poemarcut.log (About tab, Open folder)."))
+        _emit(HotkeyEvent(kind="error", message=tr("Something went wrong. Details are in poemarcut.log (About tab, Open folder).")))
     return True

@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from poemarcut import paths
+from poemarcut.i18n import N_, tr
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,10 @@ SPARK_DAYS = 14
 WEEK_DAYS = 7  # the History page's "This week": today and the 6 days before
 MIN_TIME = 946684800.0  # 2000-01-01; saved times outside this range are treated as corrupt
 MAX_TIME = 4102444800.0  # 2100-01-01
+# Day and month names in the UI's language (strftime would follow the C locale, so always English).
+MONTHS = (N_("Jan"), N_("Feb"), N_("Mar"), N_("Apr"), N_("May"), N_("Jun"), N_("Jul"), N_("Aug"), N_("Sep"), N_("Oct"), N_("Nov"), N_("Dec"))
+WEEKDAYS = (N_("Mon"), N_("Tue"), N_("Wed"), N_("Thu"), N_("Fri"), N_("Sat"), N_("Sun"))  # datetime.weekday() order
+WEEKDAY_NAMES = (N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday"), N_("Sunday"))
 
 
 def _text(value: object) -> str | None:
@@ -490,6 +495,32 @@ class History:
         )
 
 
+def short_month(day: date) -> str:
+    """Return a date's short month name in the UI's language.
+
+    Args:
+        day (date): The date.
+
+    Returns:
+        str: e.g. "Dec" ("dic" in Spanish).
+
+    """
+    return tr(MONTHS[day.month - 1])
+
+
+def short_weekday(day: date) -> str:
+    """Return a date's short weekday name in the UI's language.
+
+    Args:
+        day (date): The date.
+
+    Returns:
+        str: e.g. "Mon" ("lun" in Spanish).
+
+    """
+    return tr(WEEKDAYS[day.weekday()])
+
+
 def day_label(day: date, today: date) -> str:
     """Name a day for group headers.
 
@@ -502,11 +533,11 @@ def day_label(day: date, today: date) -> str:
 
     """
     if day == today:
-        return "Today"
+        return tr("Today")
     if day == today - timedelta(days=1):
-        return "Yesterday"
+        return tr("Yesterday")
     if today - day < timedelta(days=7):
-        return day.strftime("%A")
+        return tr(WEEKDAY_NAMES[day.weekday()])
     if day.year == today.year:
-        return f"{day.strftime('%a')} {day.day} {day.strftime('%b')}"
-    return f"{day.day} {day.strftime('%b %Y')}"
+        return f"{short_weekday(day)} {day.day} {short_month(day)}"
+    return f"{day.day} {short_month(day)} {day.year}"
