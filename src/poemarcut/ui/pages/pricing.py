@@ -2,8 +2,6 @@
 
 import logging
 
-from PyQt6.QtWidgets import QHBoxLayout, QWidget
-
 from poemarcut import logic, settings
 from poemarcut.keyboard import currency_name
 from poemarcut.ui.controller import Controller
@@ -14,6 +12,8 @@ from poemarcut.ui.widgets import (
     Panel,
     Segmented,
     Toggle,
+    controls,
+    indent,
     merchant_currency_ids,
     spin_box,
 )
@@ -92,17 +92,8 @@ class PricingPage(Page):
         self.min_amount = spin_box(lg.minimum_discount or 1, 1, 100000)
         self.min_currency = CurrencyCombo(controller.icons, merchant_currency_ids(), lg.minimum_discount_currency)
         self.min_currency.setMinimumWidth(170)
-        min_controls = QWidget()
-        mlay = QHBoxLayout(min_controls)
-        mlay.setContentsMargins(0, 0, 0, 0)
-        mlay.setSpacing(8)
-        mlay.addWidget(self.min_amount)
-        mlay.addWidget(self.min_currency)
-        self.min_row = limits.add_row("Take off at least", "", min_controls)
+        self.min_row = indent(limits.add_row("Take off at least", "", controls(self.min_amount, self.min_currency)))  # under its switch
         self.min_row.hint.setVisible(True)
-        min_layout = self.min_row.layout()
-        if min_layout is not None:
-            min_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
         self._add_floor_rows(limits, lg.price_floor, lg.price_floor_currency)
         self.add(limits)
         self.finish()
@@ -195,17 +186,8 @@ class PricingPage(Page):
         self.floor_amount = spin_box(floor or DEFAULT_FLOOR, 1, 100000)
         self.floor_currency = CurrencyCombo(self.c.icons, merchant_currency_ids(), floor_currency)
         self.floor_currency.setMinimumWidth(170)
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addWidget(self.floor_amount)
-        lay.addWidget(self.floor_currency)
-        self.floor_row = panel.add_row("Never below", "", controls)
+        self.floor_row = indent(panel.add_row("Never below", "", controls(self.floor_amount, self.floor_currency)))  # under its switch
         self.floor_row.hint.setVisible(True)
-        row_layout = self.floor_row.layout()
-        if row_layout is not None:
-            row_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
 
     def _limit_ranges(self) -> None:
         """Keep the discount at or below both the switch point and the largest cut.

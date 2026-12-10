@@ -3,7 +3,7 @@
 import logging
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QDoubleSpinBox, QHBoxLayout, QWidget
+from PyQt6.QtWidgets import QDoubleSpinBox
 
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.dev_mode import DevModePanel
@@ -16,7 +16,9 @@ from poemarcut.ui.widgets import (
     SettingRow,
     Toggle,
     button,
+    controls,
     guard_wheel,
+    indent,
     key_label,
 )
 
@@ -115,16 +117,10 @@ class HotkeysPage(Page):
         field.captured.connect(lambda value: self._save(sm, "show_window_key", value))
         self.clear_show_window = button("Clear", on_click=lambda: self._save(sm, "show_window_key", ""))
         self.clear_show_window.setToolTip("Turn the show window key off")
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addWidget(self.clear_show_window)
-        lay.addWidget(field)
         self.rows["show_window_key"] = panel.add_row(
             "Show PoEMarcut",
             "Brings this window to the front from any app, the game included. Leave it unset if you don't need it.",
-            controls,
+            controls(self.clear_show_window, field),
         )
         self.fields["show_window_key"] = field
         self.clear_show_window.setVisible(bool(sm.settings.keys.show_window_key))  # type: ignore[attr-defined]
@@ -143,7 +139,8 @@ class HotkeysPage(Page):
 
         """
         self.enter_toggle = Toggle(checked=confirms)
-        self.confirm_row = panel.add_row("Reprice also confirms", "Presses Enter after pasting, so you don't need the Confirm key.", self.enter_toggle)
+        # Both rows are indented: options of the reprice key.
+        self.confirm_row = indent(panel.add_row("Reprice also confirms", "Presses Enter after pasting, so you don't need the Confirm key.", self.enter_toggle))
         self.delay = QDoubleSpinBox()
         self.delay.setRange(0.1, 5.0)
         self.delay.setSingleStep(0.05)
@@ -156,11 +153,7 @@ class HotkeysPage(Page):
         self.delay.setFixedWidth(92)
         self.delay.setKeyboardTracking(False)
         guard_wheel(self.delay)
-        self.delay_row = panel.add_row("Paste delay", "Wait before pasting. Raise it if prices sometimes don't paste.", self.delay)
-        for row in (self.confirm_row, self.delay_row):
-            lay = row.layout()
-            if lay is not None:
-                lay.setContentsMargins(36, 9, 16, 9)  # indented: options of the reprice key
+        self.delay_row = indent(panel.add_row("Paste delay", "Wait before pasting. Raise it if prices sometimes don't paste.", self.delay))
 
     def _save(self, sm: object, name: str, value: str) -> None:
         """Save a new binding, refusing one that another hotkey already uses.

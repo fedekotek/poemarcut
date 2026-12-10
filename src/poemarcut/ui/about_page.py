@@ -9,7 +9,7 @@ from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import clock
 from poemarcut.ui.pages import Page
 from poemarcut.ui.theme import AMBER, HAIR2, INK, INK2, INK3, LIVE
-from poemarcut.ui.widgets import Label, Panel, button
+from poemarcut.ui.widgets import Label, Panel, button, controls
 
 # Quoted word for word from GGG's developer docs ("API Policies and Third-Party Requirements"),
 # each with how PoEMarcut follows it. Notes name the user's keys: {copy}, {open} and {price} are filled in.
@@ -221,10 +221,6 @@ class AboutPage(Page):
         self.c = controller
 
         app = Panel()
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
         self.check_button = button("Check for updates", on_click=controller.check_update)
         self.whats_new_button = button("What's new", on_click=lambda: _open(update.GITHUB_RELEASE_URL))
         self.whats_new_button.setVisible(False)
@@ -236,10 +232,7 @@ class AboutPage(Page):
             self.download_button.setText(text)
             widths.append(self.download_button.sizeHint().width())
         self.download_button.setMinimumWidth(max(widths))
-        lay.addWidget(self.check_button)
-        lay.addWidget(self.whats_new_button)
-        lay.addWidget(self.download_button)
-        self.version_row = app.add_row(f"Version {__version__}", "", controls)
+        self.version_row = app.add_row(f"Version {__version__}", "", controls(self.check_button, self.whats_new_button, self.download_button))
         app.add_row(
             "Source code",
             "github.com/fedekotek/poemarcut. This fork is Path of Exile 2 only.",

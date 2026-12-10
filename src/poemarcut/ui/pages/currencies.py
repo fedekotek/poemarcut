@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QFont, QMouseEvent, QPainter, QPaintEvent, QPen
-from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from poemarcut.keyboard import currency_name
 from poemarcut.ui import theme
@@ -18,6 +18,7 @@ from poemarcut.ui.widgets import (
     Panel,
     Toggle,
     button,
+    controls,
     draw_orb,
     merchant_currency_ids,
 )
@@ -192,13 +193,7 @@ class CurrenciesPage(Page):
         self.league_combo.setFont(font(13))
         self.league_combo.setMinimumWidth(180)
         refresh = button("Refresh", on_click=lambda: (controller.refresh_leagues(), controller.refresh_prices(force=True)))
-        lcontrols = QWidget()
-        llay = QHBoxLayout(lcontrols)
-        llay.setContentsMargins(0, 0, 0, 0)
-        llay.setSpacing(8)
-        llay.addWidget(self.league_combo)
-        llay.addWidget(refresh)
-        league.add_row("League", "Prices and the order below come from poe.ninja for this league.", lcontrols)
+        league.add_row("League", "Prices and the order below come from poe.ninja for this league.", controls(self.league_combo, refresh))
         self.autoupdate = Toggle(checked=sm.settings.currency.autoupdate)
         league.add_row("Update prices automatically", "Download new prices when they're over an hour old.", self.autoupdate)
         self.per_league = Toggle(checked=sm.settings.currency.separate_league_settings)
@@ -216,13 +211,7 @@ class CurrenciesPage(Page):
         self.add_combo = CurrencyCombo(controller.icons, [])
         self.add_combo.setMinimumWidth(220)
         self.add_button = button("Add", on_click=self._add)
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addWidget(self.add_combo)
-        lay.addWidget(self.add_button)
-        self.add_row = adder.add_row("Add a currency", "", controls)
+        self.add_row = adder.add_row("Add a currency", "", controls(self.add_combo, self.add_button))
         self.add_row.hint.setVisible(True)
         self.add(adder)
         self.finish()

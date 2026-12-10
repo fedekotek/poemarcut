@@ -1086,3 +1086,38 @@ def merchant_currency_ids() -> list[str]:
 
     """
     return list(constants.MERCHANT_CURRENCIES)
+
+
+def controls(*widgets: QWidget) -> QWidget:
+    """Put several controls side by side, e.g. an amount and its currency, for one setting row.
+
+    Args:
+        *widgets (QWidget): Controls, left to right.
+
+    Returns:
+        QWidget: A row holding them, without margins and 8 px apart.
+
+    """
+    box = QWidget()
+    lay = QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(8)
+    for widget in widgets:
+        lay.addWidget(widget)
+    return box
+
+
+def indent[W: QWidget](row: W) -> W:
+    """Indent a setting row under the switch above it, as one of that switch's options.
+
+    Args:
+        row (W): The row (a SettingRow).
+
+    Returns:
+        W: The same row.
+
+    """
+    lay = row.layout()
+    if lay is not None:
+        lay.setContentsMargins(36, 9, 16, 9)
+    return row

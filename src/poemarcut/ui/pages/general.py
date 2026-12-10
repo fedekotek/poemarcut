@@ -3,12 +3,12 @@
 import logging
 from pathlib import Path
 
-from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QWidget
+from PyQt6.QtWidgets import QFileDialog
 
 from poemarcut import settings, sound, startup
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.pages.base import Page
-from poemarcut.ui.widgets import Panel, SettingRow, Toggle, button
+from poemarcut.ui.widgets import Panel, SettingRow, Toggle, button, controls
 
 logger = logging.getLogger(__name__)
 
@@ -157,17 +157,11 @@ class WindowPage(Page):
         self.export_button.setToolTip("Save your settings to a file")
         self.import_button = button("Import…", on_click=self._import_settings)
         self.import_button.setToolTip("Load settings from a file, e.g. one a friend exported")
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addWidget(self.export_button)
-        lay.addWidget(self.import_button)
         self.rows["settings_file"] = panel.add_row(
             "Share with a friend",
             "Save your pricing, currencies, hotkeys and window choices to a file, or load someone else's. "
             "League, delays, start-up and developer mode stay as they are.",
-            controls,
+            controls(self.export_button, self.import_button),
         )
         self.add(panel)
 
