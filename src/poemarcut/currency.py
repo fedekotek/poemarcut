@@ -1,495 +1,471 @@
-"""Currency economy data handling functions for PoEMarcut."""
+"""PoE2 currency prices, leagues and icons from poe.ninja.
 
+poe.ninja repackages GGG's hourly currency exchange data. Prices are kept in memory and in a
+cache file per league (see `poemarcut.paths`), and only downloaded again when they are over an
+hour old. If a download fails, the last saved prices are used and marked as such so the GUI can
+warn about them.
+"""
+
+import json
 import logging
+import re
+import threading
 import time
-from math import ceil
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeGuard
+from types import MappingProxyType
 
 import requests
-import yaml
 
-from poemarcut import __version__
+from poemarcut import __version__, paths
 from poemarcut.constants import S_IN_HOUR
 
-YamlDict = dict[str, object]
+USER_AGENT = "poemarcut/" + __version__ + " (+https://github.com/fedekotek/poemarcut)"
 
-USER_AGENT = "poemarcut/" + __version__ + " (+https://github.com/cdrg/poemarcut)"
+CURRENCY_API_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+LEAGUES_API_URL = "https://poe.ninja/poe2/api/data/index-state"
+ICON_CDN_URL = "https://web.poecdn.com"
 
-# poe.ninja has custom aliases for currently active leagues and events.
-# These are not official and will not work on pathofexile.com endpoints.
-POENINJA_LEAGUE_IDS = {"tmpStandard", "tmpHardcore", "eventStandard", "eventHardcore"}
-
-# Official endpoints that return the list of active trade leagues.
-# An alternative URL is https://www.pathofexile.com/api/league?realm=poe2 which also includes non-trade leagues.
-POE1_LEAGUES_API_URL = "https://www.pathofexile.com/api/trade/data/leagues"
-POE2_LEAGUES_API_URL = "https://www.pathofexile.com/api/trade2/data/leagues"
-
-# poe.ninja repackages the GGG currency exchange API. Same interface for both games.
-POE1_CURRENCY_API_URL = "https://poe.ninja/poe1/api/economy/exchange/current/overview"
-POE2_CURRENCY_API_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
-
-
-def _response_has_expected_schema(data: object) -> TypeGuard[YamlDict]:
-    if not isinstance(data, dict):
-        return False
-
-    core = data.get("core")
-    if not isinstance(core, dict):
-        return False
-
-    lines = data.get("lines")
-    if not isinstance(lines, list):
-        return False
-
-    primary = core.get("primary")
-    return primary is not None
-
-
-def _is_empty_market_response(data: object) -> bool:
-    if not isinstance(data, dict):
-        return False
-
-    lines = data.get("lines")
-    if not isinstance(lines, list):
-        return False
-
-    return len(lines) == 0
-
-
-def _has_primary_price_line(data: object) -> bool:
-    if not isinstance(data, dict):
-        return False
-
-    core = data.get("core")
-    if not isinstance(core, dict):
-        return False
-
-    lines = data.get("lines")
-    if not isinstance(lines, list):
-        return False
-
-    primary = core.get("primary")
-    if primary is None:
-        return False
-
-    return any(isinstance(line, dict) and line.get("id") == primary for line in lines)
-
+REFRESH_AFTER_S = S_IN_HOUR  # GGG updates the exchange data hourly
+OLD_AFTER_S = 3 * S_IN_HOUR  # prices older than this get a warning in the GUI
+RETRY_AFTER_FAILURE_S = 5 * 60  # don't retry a failed download on every key press
+LOW_VOLUME_PRIMARY = 20.0  # traded volume, in the primary currency, below which a rate is flagged
 
 logger = logging.getLogger(__name__)
 
 
-class CurrencyStore:
-    """Store of currency economy data by official league name.
+@dataclass(frozen=True)
+class CurrencyInfo:
+    """One currency's live price.
 
-    GGG only updates the currency exchange API once per hour.
+    Attributes:
+        id: poe.ninja / trade id, e.g. "divine".
+        name: Full name, e.g. "Divine Orb".
+        value: Value in the league's primary currency (usually divines).
+        volume: Traded volume in the primary currency, if poe.ninja reports it.
+        image: Icon path on GGG's image server, if known.
+
     """
 
+    id: str
+    name: str
+    value: float
+    volume: float | None = None
+    image: str | None = None
+
+
+@dataclass(frozen=True)
+class PriceData:
+    """Prices for one league at one point in time.
+
+    Attributes:
+        league: League name.
+        primary: Currency the values are expressed in (usually "divine").
+        currencies: Prices by currency id.
+        core: Ids poe.ninja treats as core currencies (their volume figures aren't comparable).
+        fetched_at: Unix time the prices were downloaded, 0 if there are none.
+        fetch_failed: True if the last download attempt failed (prices may be old or missing).
+
+    """
+
+    league: str
+    primary: str = ""
+    currencies: Mapping[str, CurrencyInfo] = field(default_factory=lambda: MappingProxyType({}))
+    core: frozenset[str] = frozenset()
+    fetched_at: float = 0.0
+    fetch_failed: bool = False
+
+    @property
+    def has_prices(self) -> bool:
+        """Whether any prices are available.
+
+        Returns:
+            bool: True if at least one currency has a price.
+
+        """
+        return bool(self.currencies)
+
+    def age_seconds(self, now: float | None = None) -> float | None:
+        """Return how old the prices are.
+
+        Args:
+            now (float | None): Current Unix time; defaults to the clock.
+
+        Returns:
+            float | None: Age in seconds, or None if there are no prices.
+
+        """
+        if not self.fetched_at:
+            return None
+        return max(0.0, (time.time() if now is None else now) - self.fetched_at)
+
+    def is_old(self, now: float | None = None) -> bool:
+        """Whether the prices are old enough to warn about.
+
+        Args:
+            now (float | None): Current Unix time; defaults to the clock.
+
+        Returns:
+            bool: True if there are no prices or they are older than `OLD_AFTER_S`.
+
+        """
+        age = self.age_seconds(now)
+        return age is None or age > OLD_AFTER_S
+
+    def is_low_volume(self, currency_id: str) -> bool:
+        """Whether a currency trades too little for its rate to be reliable.
+
+        Args:
+            currency_id (str): Currency id.
+
+        Returns:
+            bool: True for non-core currencies with a reported volume below `LOW_VOLUME_PRIMARY`.
+
+        """
+        info = self.currencies.get(currency_id)
+        if info is None or info.volume is None or currency_id in self.core:
+            return False
+        return info.volume < LOW_VOLUME_PRIMARY
+
+    def rate(self, from_currency: str, to_currency: str) -> float:
+        """Return how many `to_currency` one `from_currency` is worth.
+
+        Args:
+            from_currency (str): Currency id to convert from.
+            to_currency (str): Currency id to convert to.
+
+        Returns:
+            float: Units of `to_currency` per one `from_currency`.
+
+        Raises:
+            LookupError: If there are no prices or a currency has no price.
+            ValueError: If a price is not positive.
+
+        """
+        if not self.currencies:
+            msg = f"No currency data available for league '{self.league}'"
+            raise LookupError(msg)
+        src = self.currencies.get(from_currency)
+        dst = self.currencies.get(to_currency)
+        if src is None:
+            msg = f"Currency '{from_currency}' not found for league '{self.league}'"
+            raise LookupError(msg)
+        if dst is None:
+            msg = f"Currency '{to_currency}' not found for league '{self.league}'"
+            raise LookupError(msg)
+        if src.value <= 0 or dst.value <= 0:
+            msg = f"Invalid price for '{from_currency}' or '{to_currency}'"
+            raise ValueError(msg)
+        return src.value / dst.value
+
+
+def parse_overview(league: str, data: object, fetched_at: float) -> PriceData | None:
+    """Turn a poe.ninja exchange overview response into `PriceData`.
+
+    Args:
+        league (str): League name.
+        data (object): Parsed JSON response.
+        fetched_at (float): Unix time the response was downloaded.
+
+    Returns:
+        PriceData | None: The prices, or None if the response doesn't look like an overview.
+
+    """
+    if not isinstance(data, dict):
+        return None
+    core = data.get("core")
+    lines = data.get("lines")
+    if not isinstance(core, dict) or not isinstance(lines, list) or not core.get("primary"):
+        return None
+    items: dict[str, dict] = {}
+    for item in [*(data.get("items") or []), *(core.get("items") or [])]:
+        if isinstance(item, dict) and item.get("id"):
+            items.setdefault(str(item["id"]), item)
+    currencies: dict[str, CurrencyInfo] = {}
+    for line in lines:
+        if not isinstance(line, dict) or not line.get("id"):
+            continue
+        cur_id = str(line["id"])
+        try:
+            value = float(line.get("primaryValue"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        volume_raw = line.get("volumePrimaryValue")
+        try:
+            volume = float(volume_raw) if volume_raw is not None else None
+        except (TypeError, ValueError):
+            volume = None
+        item = items.get(cur_id, {})
+        currencies[cur_id] = CurrencyInfo(
+            id=cur_id,
+            name=str(item.get("name") or cur_id),
+            value=value,
+            volume=volume,
+            image=item.get("image"),
+        )
+    core_ids = frozenset(str(i.get("id")) for i in core.get("items") or [] if isinstance(i, dict))
+    return PriceData(
+        league=league,
+        primary=str(core["primary"]),
+        currencies=MappingProxyType(currencies),
+        core=core_ids,
+        fetched_at=fetched_at,
+    )
+
+
+def _cache_file(league: str) -> Path:
+    """Return the cache file for a league's prices.
+
+    Args:
+        league (str): League name.
+
+    Returns:
+        Path: Cache file path.
+
+    """
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", league).strip("_") or "league"
+    return paths.cache_dir() / f"prices-{safe}.json"
+
+
+class CurrencyStore:
+    """Thread-safe store of prices by league (the GUI and the hotkey worker both read it)."""
+
     def __init__(self) -> None:
-        """Initialize the store.
+        """Create an empty store.
 
         Returns:
             None
 
         """
-        self.currency_data_by_league: dict[str, dict] = {}
-        self.last_updated: float = 0.0
+        self._lock = threading.Lock()
+        self._by_league: dict[str, PriceData] = {}
+        self._last_failure: dict[str, float] = {}
 
-    def get_data(self, game: int, league: str, *, update: bool) -> dict:
-        """Return the currency data for the specified game and league.
-
-        Args:
-            game (int): The game version, either 1 (PoE1) or 2 (PoE2).
-            league (str): The league name to fetch currency prices for.
-            update (bool): Whether to fetch fresh data from API if cache is stale.
+    def clear(self) -> None:
+        """Forget prices held in memory (cache files are kept).
 
         Returns:
-            dict: The currency data dict stored for the league.
+            None
 
         """
-        if game not in (1, 2):
-            msg = "Invalid game, must be 1 or 2"
-            raise ValueError(msg)
+        with self._lock:
+            self._by_league.clear()
+            self._last_failure.clear()
 
-        self.currency_data_by_league[league] = _retrieve_currency_prices(game, league, update=update)
+    def get(self, league: str, *, update: bool = True, force: bool = False) -> PriceData:
+        """Return prices for a league, downloading them if they are over an hour old.
 
-        return self.currency_data_by_league[league]
-
-
-def _retrieve_currency_prices(game: int, league: str, *, update: bool = True) -> dict:  # noqa: C901, PLR0912, PLR0915
-    """Fetch currency prices from cache file or poe.ninja currency API.
-
-    GGG only updates the currency exchange API once per hour, so there's no reason to fetch more often than that.
-
-    Args:
-        game (int): The game version, either 1 (PoE1) or 2 (PoE2).
-        league (str): The league name to fetch currency prices for.
-        update (bool): Whether to fetch new prices from API if cache file is older than one hour.
-
-    Returns:
-        dict: The poe.ninja currency API response as a dict. mtime is added to the response dict.
-
-    """
-    cache_file = Path(f"{league}-{game}.yaml")
-
-    data: dict = {}
-
-    logger.info("Fetching currency prices for PoE%s '%s' (update=%s)...", game, league, update)
-    # Try cache file first. GGG currency exchange API data updates only hourly, so no need to fetch more often than that.
-    try:
-        cache_mtime: float = cache_file.stat().st_mtime if cache_file.exists() else 0
-    except OSError:
-        cache_mtime = 0
-
-    # Fetch from cache file if it exists and is less than one hour old, or if updating is disabled.
-    if cache_mtime and (cache_mtime > (time.time() - S_IN_HOUR) or update is False):
-        try:
-            with cache_file.open("r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-        except (yaml.YAMLError, FileNotFoundError):
-            logger.exception("Error reading cache file")
-            data = {}
-
-        # Check if cache data is valid by verifying primary currency exists in lines.
-        # If valid, add mtime to data and return.
-        if _has_primary_price_line(data):
-            data["mtime"] = cache_mtime
-            logger.info(
-                "Currency prices for PoE%s '%s' retrieved from cache (cache age: %.1f minutes)",
-                game,
-                league,
-                (time.time() - cache_mtime) / 60,
-            )
-            return data
-        if _is_empty_market_response(data):
-            data["mtime"] = cache_mtime
-            logger.info(
-                "Empty market response for PoE%s '%s' retrieved from cache (cache age: %.1f minutes)",
-                game,
-                league,
-                (time.time() - cache_mtime) / 60,
-            )
-            return data
-        if update is False:
-            logger.error(
-                "Cache file for PoE%s league '%s' is invalid, but update is disabled. Returning empty data.",
-                game,
-                league,
-            )
-            return {}
-
-    # Fetch from API if not fetched from cache file
-    response: requests.Response | None = None
-    headers = {"User-Agent": USER_AGENT}
-    try:
-        if game == 1:
-            response = requests.get(
-                POE1_CURRENCY_API_URL,
-                params={"league": league, "type": "Currency"},
-                headers=headers,
-                timeout=5,
-            )
-        elif game == 2:  # noqa: PLR2004
-            response = requests.get(
-                POE2_CURRENCY_API_URL,
-                params={"league": league, "type": "Currency"},
-                headers=headers,
-                timeout=5,
-            )
-        else:
-            msg = f"Invalid game '{game}', must be 1 or 2"
-            raise ValueError(msg)
-        response.raise_for_status()
-    except requests.RequestException:
-        logger.exception("Error fetching prices from poe.ninja")
-        response = None
-
-    try:
-        data = response.json() if response is not None else {}
-    except (ValueError, requests.exceptions.JSONDecodeError):
-        logger.exception("Error parsing JSON from poe.ninja response")
-        data = {}
-
-    if not _response_has_expected_schema(data):
-        logger.error("Invalid data received from API for PoE%s '%s': %s", game, league, data)
-        return data
-
-    if _is_empty_market_response(data):
-        logger.warning(
-            "Empty market response received for PoE%s '%s'; no currency lines returned.",
-            game,
-            league,
-        )
-    elif not _has_primary_price_line(data):
-        logger.error("Invalid data received from API for PoE%s '%s': %s", game, league, data)
-        return data
-
-    try:
-        with cache_file.open("w", encoding="utf-8") as f:
-            yaml.safe_dump(data, f)
-    except (yaml.YAMLError, UnicodeDecodeError):
-        logger.exception("Error writing to cache file")
-
-    data["mtime"] = cache_file.stat().st_mtime if cache_file.exists() else time.time()
-    logger.info("Currency prices for PoE%s league '%s' retrieved from poe.ninja API and cached", game, league)
-    return data
-
-
-def get_leagues(game: int) -> set[str] | None:
-    """Get the list of available trade leagues for the specified game.
-
-    API response is in the format:
-    {"result":[{"id":"Standard","realm":"pc","text":"Standard"},...]}
-
-    Args:
-        game (int): The game version, either 1 (PoE1) or 2 (PoE2).
-
-    Returns:
-        set[str]: A set of available trade leagues for the specified game.
-
-    """
-    logger.info("Fetching list of leagues for PoE%s from GGG trade API...", game)
-    response: requests.Response | None = None
-    headers = {"User-Agent": USER_AGENT}
-    try:
-        if game == 1:
-            response = requests.get(
-                POE1_LEAGUES_API_URL,
-                headers=headers,
-                timeout=5,
-            )
-        elif game == 2:  # noqa: PLR2004
-            response = requests.get(
-                POE2_LEAGUES_API_URL,
-                headers=headers,
-                timeout=5,
-            )
-        else:
-            msg = f"Invalid game '{game}', must be 1 or 2"
-            raise ValueError(msg)
-        response.raise_for_status()
-    except requests.RequestException:
-        logger.exception("Error fetching prices from poe.ninja")
-        response = None
-
-    try:
-        data = response.json() if response is not None else {}
-    except (ValueError, requests.exceptions.JSONDecodeError):
-        logger.exception("Error parsing JSON from poe.ninja response")
-        data = {}
-
-    if "result" not in data:
-        logger.error("Invalid data received from API for PoE%s: %s", game, data)
-        return None
-
-    logger.info("Successfully fetched leagues for PoE%s: %s", game, {item.get("id") for item in data.get("result", [])})
-    # Only return ids of 'pc' (PoE1)/'poe2' leagues, we are not interested in realm or full text
-    if game == 1:
-        return {item.get("id") for item in data.get("result", []) if item.get("realm") == "pc"}
-    return {item.get("id") for item in data.get("result", []) if item.get("realm") == "poe2"}
-
-
-def get_currency_value(game: int, league: str, currency_name: str, *, autoupdate: bool = True) -> tuple[float, str]:
-    """Get the value of a specified currency for the specified game and league.
-
-    Args:
-        game (int): The game, either 1 (PoE1) or 2 (PoE2).
-        league (str): The league name to fetch currency prices for.
-        currency_name (str): The currency id, detailsId, or name to fetch values for.
-        autoupdate (bool): Whether to fetch new prices from API if cache file is older than one hour.
-
-    Returns:
-        tuple[float, str]: A tuple containing the primary value and primary currency for the specified currency.
-
-    """
-    data = store.get_data(game=game, league=league, update=autoupdate)
-    primary_value: float = next(
-        (float(cur.get("primaryValue")) for cur in data.get("lines", []) if cur.get("id") == currency_name), 0.0
-    )
-    if primary_value == 0.0:
-        msg = f"Currency '{currency_name}' not found for league '{league}'"
-        raise LookupError(msg)
-    primary_currency: str = data.get("core", {}).get("primary", "")
-    return primary_value, primary_currency
-
-
-def get_exchange_rate(
-    game: int, league: str, from_currency: str, to_currency: str, *, autoupdate: bool = True
-) -> float:
-    """Return the exchange rate from `from_currency` to `to_currency` for the given league.
-
-    The rate returned is how many units of `to_currency` equal one unit of `from_currency`.
-
-    For example, if `from_currency` is "divine" and `to_currency` is "chaos", and the current price
-    of a divine orb is 100 chaos, this function would return 100. If reversed, it would return 0.01.
-
-    Each currency's poe.ninja `primaryValue` (value in the response primary
-    currency) is used to compute: rate = primaryValue(from) / primaryValue(to).
-
-    Args:
-        game: 1 or 2 for PoE1/PoE2.
-        league: official league name (matches cache filename).
-        from_currency: currency id, detailsId, or name for the source currency.
-        to_currency: currency id, detailsId, or name for the target currency.
-        autoupdate: whether to fetch new prices from API if cache file is older than one hour.
-
-    Raises:
-        ValueError: if currencies are not found or values are invalid.
-
-    Returns:
-        float: number of `to_currency` units equal to one `from_currency` unit.
-
-    """
-    data = store.get_data(game, league, update=autoupdate)
-    lines: list[dict] | None = data.get("lines")
-    if not lines:
-        msg = f"No currency data available for league '{league}'"
-        raise LookupError(msg)
-
-    from_cur_data = next((cur for cur in lines if cur.get("id") == from_currency), None)
-    to_cur_data = next((cur for cur in lines if cur.get("id") == to_currency), None)
-    if from_cur_data is None:
-        msg = f"Currency '{from_currency}' not found for league '{league}'"
-        raise ValueError(msg)
-    if to_cur_data is None:
-        msg = f"Currency '{to_currency}' not found for league '{league}'"
-        raise ValueError(msg)
-
-    from_primary_value = from_cur_data.get("primaryValue")
-    to_primary_value = to_cur_data.get("primaryValue")
-    if from_primary_value is None:
-        msg = f"Invalid primaryValue for {from_currency}"
-        raise ValueError(msg)
-    if to_primary_value is None:
-        msg = f"Invalid primaryValue for {to_currency}"
-        raise ValueError(msg)
-    try:
-        from_f = float(from_primary_value)
-        to_f = float(to_primary_value)
-    except (TypeError, ValueError):
-        msg = "Invalid primaryValue for one of the currencies"
-        raise ValueError(msg) from None
-
-    if to_f == 0:
-        msg = "Division by zero: target currency has primaryValue 0"
-        raise ValueError(msg)
-
-    return from_f / to_f
-
-
-def compute_new_order(
-    game: int, league: str, current_order: list[str], chosen_key: str, *, autoupdate: bool = True
-) -> list[str]:
-    """Return a new ordered list with `chosen_key` inserted by relative value.
-
-    Attempts to insert `chosen_key` before the first existing currency that is less
-    valuable (i.e. exchange_rate(chosen_key -> existing) > 1). On compare errors
-    the chosen_key is appended to the end.
-
-    Args:
-        game (int): Game id, 1 or 2.
-        league (str): League name.
-        current_order (list[str]): Current ordered list of currency ids.
-        chosen_key (str): Currency id to insert.
-        autoupdate (bool): Whether to refresh live rates when computing order.
-
-    Returns:
-        list[str]: New ordered list with `chosen_key` inserted.
-
-    """
-    # Remove any existing occurrence so we can re-insert in the right place.
-    if chosen_key in current_order:
-        current_order = [k for k in current_order if k != chosen_key]
-
-    if not current_order:
-        return [chosen_key]
-
-    for i, existing in enumerate(current_order):
-        try:
-            rate = get_exchange_rate(game, league, chosen_key, existing, autoupdate=autoupdate)
-            if float(rate) > 1.0:
-                return [*current_order[:i], chosen_key, *current_order[i:]]
-        except (LookupError, ValueError, TypeError):
-            # If we can't compare, skip and try next existing
-            continue
-
-    # Not more valuable than any existing entry: append to end
-    return [*current_order, chosen_key]
-
-
-def compute_mapping_from_order(
-    game: int,
-    league: str,
-    ordered: list[str],
-    existing_raw: dict[str, int] | None = None,
-    *,
-    autoupdate: bool = True,
-) -> dict[str, int]:
-    """Given an ordered list (most valuable -> least) compute mapping currency->units of highest.
-
-    - first item gets 1
-    - subsequent items computed via exchange rates cumulative product, rounded up;
-        falls back to `existing_raw` or 1 on failure
-
-    Args:
-            game (int): Game id, 1 or 2.
+        Args:
             league (str): League name.
-            ordered (list[str]): Ordered list of currency ids (most->least valuable).
-            existing_raw (dict[str,int] | None): Optional existing mapping to fall back to.
-            autoupdate (bool): Whether to refresh live rates when computing mapping.
+            update (bool): Allow downloading when the prices are old.
+            force (bool): Download now, whatever the age (the Refresh button).
 
-    Returns:
-            dict[str,int]: Mapping from currency id to integer units relative to highest.
+        Returns:
+            PriceData: The prices. Check `has_prices` and `fetch_failed`.
 
-    """
-    mapping: dict[str, int] = {}
-    prev: str | None = None
-    cumulative = 1.0
-    existing_raw = existing_raw or {}
+        """
+        with self._lock:
+            now = time.time()
+            current = self._by_league.get(league)
+            if current is None:
+                current = self._read_cache(league)
+                if current is not None:
+                    self._by_league[league] = current
+            fresh = current is not None and current.has_prices and (current.age_seconds(now) or 0) < REFRESH_AFTER_S
+            if not force and (fresh or not update):
+                return current or PriceData(league=league)
+            if not force and now - self._last_failure.get(league, 0.0) < RETRY_AFTER_FAILURE_S:
+                return current or PriceData(league=league, fetch_failed=True)
+            downloaded = self._download(league)
+            if downloaded is not None:
+                self._by_league[league] = downloaded
+                self._last_failure.pop(league, None)
+                return downloaded
+            self._last_failure[league] = now
+            fallback = PriceData(league=league) if current is None else current
+            fallback = PriceData(
+                league=league,
+                primary=fallback.primary,
+                currencies=fallback.currencies,
+                core=fallback.core,
+                fetched_at=fallback.fetched_at,
+                fetch_failed=True,
+            )
+            self._by_league[league] = fallback
+            return fallback
 
-    for i, name in enumerate(ordered):
-        if i == 0 or prev is None:
-            mapping[name] = 1
-            prev = name
-            cumulative = 1.0
-            continue
+    @staticmethod
+    def _read_cache(league: str) -> PriceData | None:
+        """Load a league's prices from its cache file.
+
+        Args:
+            league (str): League name.
+
+        Returns:
+            PriceData | None: Cached prices, or None if missing or unreadable.
+
+        """
+        path = _cache_file(league)
         try:
-            rate = get_exchange_rate(game, league, prev, name, autoupdate=autoupdate)
-            cumulative *= float(rate)
-            mapping[name] = max(1, ceil(cumulative))
-        except (LookupError, ValueError, TypeError):
-            try:
-                mapping[name] = int(existing_raw.get(name, 1))
-            except (TypeError, ValueError):
-                mapping[name] = 1
-        prev = name
+            data = json.loads(path.read_text(encoding="utf-8"))
+            mtime = path.stat().st_mtime
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            logger.exception("Could not read price cache %s", path)
+            return None
+        return parse_overview(league, data, mtime)
 
-    return mapping
+    @staticmethod
+    def _download(league: str) -> PriceData | None:
+        """Download a league's prices from poe.ninja and save them to the cache file.
+
+        Args:
+            league (str): League name.
+
+        Returns:
+            PriceData | None: The prices, or None if the download failed or returned nothing usable.
+
+        """
+        logger.info("Downloading PoE2 currency prices for '%s' from poe.ninja", league)
+        try:
+            response = requests.get(
+                CURRENCY_API_URL,
+                params={"league": league, "type": "Currency"},
+                headers={"User-Agent": USER_AGENT},
+                timeout=5,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (requests.RequestException, ValueError):
+            logger.exception("Error downloading prices from poe.ninja")
+            return None
+        prices = parse_overview(league, data, time.time())
+        if prices is None or not prices.has_prices:
+            logger.error("poe.ninja returned no usable prices for league '%s'", league)
+            return None
+        path = _cache_file(league)
+        try:
+            path.write_text(json.dumps(data), encoding="utf-8")
+        except OSError:
+            logger.exception("Could not write price cache %s", path)
+        return prices
 
 
-def get_update_time(game: int, league: str, *, autoupdate: bool = True) -> float:
-    """Get the last update time for the currency data of the specified game and league.
+def get_prices(league: str, *, autoupdate: bool = True, force: bool = False) -> PriceData:
+    """Return prices for a league (see `CurrencyStore.get`).
 
     Args:
-        game (int): The game version, either 1 (PoE1) or 2 (PoE2).
-        league (str): The league name.
-        autoupdate (bool): Whether to fetch new prices from API if cache file is older than one hour.
-
+        league (str): League name.
+        autoupdate (bool): Allow downloading when the prices are over an hour old.
+        force (bool): Download now.
 
     Returns:
-        float: The last update time as a Unix timestamp (mtime).
-
-    Throws:
-        TypeError: If the mtime in the currency data is missing or not a valid number.
+        PriceData: The prices.
 
     """
-    data = store.get_data(game=game, league=league, update=autoupdate)
-    mtime = data.get("mtime")
-    if not isinstance(mtime, (int, float)):
-        msg = f"Invalid or missing mtime in currency data for league '{league}'"
-        raise TypeError(msg)
-    return mtime
+    return store.get(league, update=autoupdate, force=force)
 
 
-# Module-level singleton for callers that prefer the manager pattern.
+def get_exchange_rate(league: str, from_currency: str, to_currency: str, *, autoupdate: bool = True) -> float:
+    """Return how many `to_currency` one `from_currency` is worth in a league.
+
+    Args:
+        league (str): League name.
+        from_currency (str): Currency id to convert from.
+        to_currency (str): Currency id to convert to.
+        autoupdate (bool): Allow downloading when the prices are over an hour old.
+
+    Returns:
+        float: Units of `to_currency` per one `from_currency`.
+
+    """
+    return get_prices(league, autoupdate=autoupdate).rate(from_currency, to_currency)
+
+
+_current_leagues: set[str] = set()  # leagues poe.ninja lists as running now, from the last get_leagues()
+
+
+def current_leagues() -> set[str]:
+    """Return the leagues poe.ninja listed as running now in the last downloaded league list.
+
+    Returns:
+        set[str]: League names (empty before the first successful download).
+
+    """
+    return set(_current_leagues)
+
+
+def get_leagues() -> list[str] | None:
+    """Return PoE2 trade leagues poe.ninja has prices for, current ones first.
+
+    Also remembers which of them are running now (see `current_leagues`).
+
+    Returns:
+        list[str] | None: League names, or None if the list couldn't be downloaded.
+
+    """
+    try:
+        response = requests.get(LEAGUES_API_URL, headers={"User-Agent": USER_AGENT}, timeout=5)
+        response.raise_for_status()
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        logger.exception("Error downloading the league list from poe.ninja")
+        return None
+    if not isinstance(data, dict):
+        return None
+    names: list[str] = []
+    current: set[str] = set()
+    for group in ("economyLeagues", "oldEconomyLeagues"):
+        for league in data.get(group) or []:
+            if isinstance(league, dict) and league.get("name") and not league.get("isPrivate"):
+                name = str(league["name"])
+                if group == "economyLeagues":
+                    current.add(name)
+                if name not in names:
+                    names.append(name)
+    if names:
+        _current_leagues.clear()
+        _current_leagues.update(current)
+    return names or None
+
+
+def icon_file(currency_id: str, image_path: str | None) -> Path | None:
+    """Return a currency's icon file, downloading it from GGG's image server once.
+
+    Args:
+        currency_id (str): Currency id, used as the file name.
+        image_path (str | None): Icon path from poe.ninja (relative to GGG's image server).
+
+    Returns:
+        Path | None: The icon file, or None if it isn't cached and couldn't be downloaded.
+
+    """
+    folder = paths.cache_dir() / "icons"
+    folder.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", currency_id)
+    target = folder / f"{safe}.png"
+    if target.exists() and target.stat().st_size > 0:
+        return target
+    if not image_path:
+        return None
+    if image_path.startswith("http") and not image_path.startswith(ICON_CDN_URL + "/"):
+        return None  # only GGG's image server
+    url = image_path if image_path.startswith("http") else ICON_CDN_URL + image_path
+    try:
+        response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=5)
+        response.raise_for_status()
+    except requests.RequestException:
+        logger.warning("Could not download icon for %s", currency_id)
+        return None
+    try:
+        target.write_bytes(response.content)
+    except OSError:
+        logger.exception("Could not save icon for %s", currency_id)
+        return None
+    return target
+
+
+# Module-level store shared by the GUI and the hotkey worker.
 store = CurrencyStore()

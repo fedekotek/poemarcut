@@ -1,256 +1,345 @@
-"""Pure logic helpers extracted from keyboard handling.
+"""Pure pricing logic used by the calculate-price hotkey.
 
-These helpers encapsulate parsing, discount computation, and currency
-conversion logic so they can be unit-tested independently of keyboard
-interactions and side effects.
+Choosing the new price (discount and currency conversion) lives here so it can be
+unit-tested independently of keyboard interactions and side effects.
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+_EPS = 1e-9
+_RATE_ERRORS = (LookupError, KeyError, ValueError, TypeError, ZeroDivisionError)
 
 
-def compute_discounted_price_and_actual(copied_price: int, discount_percent: int) -> tuple[int, float]:
-    """Return (discounted_price, actual_discount_percent).
+@dataclass(frozen=True)
+class Reprice:
+    """A new price chosen for an item.
 
-    The `discount_percent` value is treated as a minimum required
-    discount. The function computes the integer discount amount as the
-    smallest integer number of currency units that yields an actual
-    discount percent >= `discount_percent` (i.e. ceiling of the exact
-    discount amount). The returned actual discount is the observed
-    percent after integer rounding.
+    Attributes:
+        price: Whole number of units to list the item at.
+        currency: Currency of the new price (None when the item's currency is unknown).
+        cut_percent: Real value the item loses, as a percent of its old price.
+
     """
-    if copied_price <= 0:
-        msg = "copied_price must be > 0"
-        raise ValueError(msg)
-    # compute absolute discount amount and round up so the resulting percent is at least discount_percent
-    exact_discount = copied_price * (float(discount_percent) / 100.0)
-    discount_amount = math.ceil(exact_discount)
-    discounted = copied_price - discount_amount
-    actual = (copied_price - discounted) * 100.0 / copied_price
-    return discounted, actual
+
+    price: int
+    currency: str | None
+    cut_percent: float
 
 
-def next_currency_if_needed(
-    copied_price: int,
-    actual_discount: float,
-    max_actual_discount: int,
-    last_cur_type: str | None,
-    currencies: list[str],
-) -> str | None:
-    """Decide whether to convert to the next currency.
+@dataclass(frozen=True)
+class _Option:
+    """One possible new price in one currency."""
 
-    Returns the next currency type string if conversion should occur,
-    otherwise ``None``.
+    rank: int  # 0 = the item's own currency, then cheaper currencies in value order
+    price: int
+    currency: str | None
+    cut: float
+    forced: bool  # the minimum discount pushed the price down to this
+    value: float = 0.0  # the item's current price in this currency
+
+
+def acceptable_cut_range(discount_percent: int, switch_currency_above: int, max_actual_discount: int) -> tuple[float, float]:
+    """Return the range of cuts F3 accepts in a currency before looking at cheaper ones.
+
+    Args:
+        discount_percent: The cut the user asked for, in percent.
+        switch_currency_above: Cut above which a cheaper currency is tried, in percent.
+        max_actual_discount: The largest cut the user allows, in percent.
+
+    Returns:
+        tuple[float, float]: (lowest, highest) accepted cut in percent: from half the requested
+        cut (smaller cuts barely move the price) up to the switch threshold, never above the maximum.
+
     """
-    if (
-        (copied_price == 1 or actual_discount > float(max_actual_discount))
-        and last_cur_type
-        and last_cur_type in currencies
-        and last_cur_type != currencies[-1]
-    ):
-        idx = currencies.index(last_cur_type)
-        return currencies[idx + 1]
-    return None
+    low = discount_percent / 2.0
+    high = min(float(switch_currency_above), float(max_actual_discount))
+    return low, max(high, low)
 
 
-def _compute_minimum_price(  # noqa: PLR0911, PLR0913
-    original_units: int,
-    current_currency: str | None,
-    currencies: list[str],
-    minimum_discount: int,
-    minimum_discount_currency: str,
+def _lower_currencies(
+    currency: str,
+    currencies: Sequence[str],
     get_exchange_rate: Callable[..., float],
-) -> tuple[int | None, str | None, float] | None:
-    """Compute the adjusted price required to satisfy a minimum currency discount.
+) -> list[tuple[str, float]]:
+    """List the currencies worth less than `currency`, most valuable first.
 
-    Returns the discounted price in the appropriate currency and the observed
-    actual discount percent relative to that currency's original price.
+    Args:
+        currency: The item's currency.
+        currencies: Currencies the user lets F3 use.
+        get_exchange_rate: Rate lookup taking `from_currency` and `to_currency` keywords.
+
+    Returns:
+        list[tuple[str, float]]: (currency, units of it per one `currency`), most valuable first.
+        Currencies whose rate can't be looked up are left out.
+
     """
-    if minimum_discount <= 0:
-        return None
-
-    if not current_currency or current_currency not in currencies:
-        return None
-    if minimum_discount_currency not in currencies:
-        return None
-
-    currencies_list = list(currencies)
-    units = float(original_units)
-
-    try:
-        if current_currency == minimum_discount_currency:
-            min_amount_current = float(minimum_discount)
-        else:
-            min_amount_current = float(minimum_discount) * get_exchange_rate(
-                from_currency=minimum_discount_currency,
-                to_currency=current_currency,
-            )
-    except (LookupError, KeyError, ValueError, TypeError):
-        return None
-
-    target = units - min_amount_current
-    idx = currencies_list.index(current_currency)
-    rate_conversion = 1.0
-
-    while True:
-        if target >= 1.0 - 1e-9:
-            price = math.floor(target + 1e-9)
-            price = max(price, 1)
-            original_price_in_curr = units * rate_conversion
-            actual = (original_price_in_curr - price) * 100.0 / original_price_in_curr
-            return price, current_currency, actual
-
-        if idx == len(currencies_list) - 1:
-            original_price_in_curr = units * rate_conversion
-            price = 1
-            actual = (original_price_in_curr - 1) * 100.0 / original_price_in_curr
-            return price, currencies_list[-1], actual
-
-        next_currency = currencies_list[idx + 1]
+    lower: list[tuple[str, float]] = []
+    for other in dict.fromkeys(currencies):
+        if other == currency:
+            continue
         try:
-            rate = get_exchange_rate(from_currency=current_currency, to_currency=next_currency)
-        except (LookupError, KeyError, ValueError, TypeError):
-            return None
+            rate = float(get_exchange_rate(from_currency=currency, to_currency=other))
+        except _RATE_ERRORS:
+            continue
+        if rate > 1.0 + _EPS:
+            lower.append((other, rate))
+    lower.sort(key=lambda pair: pair[1])
+    return lower
 
-        rate_conversion *= float(rate)
-        target *= float(rate)
-        current_currency = next_currency
-        idx += 1
+
+def _minimum_in_item_currency(
+    currency: str | None,
+    minimum_discount: int | None,
+    minimum_discount_currency: str | None,
+    get_exchange_rate: Callable[..., float],
+) -> float:
+    """Convert the configured minimum discount into units of the item's currency.
+
+    Args:
+        currency: The item's currency.
+        minimum_discount: Minimum amount to take off, or None.
+        minimum_discount_currency: Currency of `minimum_discount`.
+        get_exchange_rate: Rate lookup taking `from_currency` and `to_currency` keywords.
+
+    Returns:
+        float: The minimum in the item's currency, or 0 when unset or it can't be converted.
+
+    """
+    if not minimum_discount or minimum_discount <= 0 or not minimum_discount_currency or currency is None:
+        return 0.0
+    if minimum_discount_currency == currency:
+        return float(minimum_discount)
+    try:
+        return float(minimum_discount) * float(
+            get_exchange_rate(from_currency=minimum_discount_currency, to_currency=currency),
+        )
+    except _RATE_ERRORS:
+        return 0.0
 
 
-def convert_and_compute_price(  # noqa: C901, PLR0911, PLR0912, PLR0913
-    original_units: int,
-    last_cur_type: str | None,
-    currencies: list[str],
+ENDING_ALLOWANCE_PERCENT = 3.0
+"""Most extra cut, in percentage points of the old price, that a charm or round ending may add."""
+
+
+def ending_allowance(value: float) -> float:
+    """Return how many units a charm or round ending may take off on top of the exact price.
+
+    Args:
+        value (float): The item's current price in the new price's currency.
+
+    Returns:
+        float: 3% of the current price, or 1 unit, whichever is larger.
+
+    """
+    return max(1.0, value * ENDING_ALLOWANCE_PERCENT / 100.0)
+
+
+def charm_price(exact: int, allowance: float) -> int:
+    """Return the price just below a round number, if one sits at or just below the exact price.
+
+    The most significant round number is preferred: 100 -> 99 crosses the leftmost digit, which is
+    where buyers notice the difference; 484 -> 479 only crosses the tens. The price only ever goes
+    down, by at most `allowance` units.
+
+    Args:
+        exact (int): The price closest to the requested cut.
+        allowance (float): Most units the ending may take off.
+
+    Returns:
+        int: The charm price (e.g. 89, 99, 479), or `exact` when none is close enough or it's under 10.
+
+    """
+    if exact < 10:  # noqa: PLR2004
+        return exact
+    step = 10 ** (len(str(exact)) - 1)
+    while step >= 10:  # noqa: PLR2004
+        threshold = exact // step * step
+        if threshold - 1 >= exact - allowance - _EPS:
+            return threshold - 1
+        step //= 10
+    return exact
+
+
+def round_price(exact: int, allowance: float) -> int:
+    """Return a round number at or just below the exact price (1000, 500, 480, 1050).
+
+    Rounder numbers are preferred (multiples of 1000 over 500 over 100 over 50 over 10). The price
+    only ever goes down, by at most `allowance` units.
+
+    Args:
+        exact (int): The price closest to the requested cut.
+        allowance (float): Most units the ending may take off.
+
+    Returns:
+        int: The round price, or `exact` when none is close enough or it's under 10.
+
+    """
+    if exact < 10:  # noqa: PLR2004
+        return exact
+    for k in range(len(str(exact)) - 1, 0, -1):
+        for step in (5 * 10**k, 10**k):
+            rounded = exact // step * step
+            if rounded >= 10 and rounded >= exact - allowance - _EPS:  # noqa: PLR2004
+                return rounded
+    return exact
+
+
+def _options_in_currency(
+    rank: int,
+    currency: str | None,
+    value: float,
+    discount_percent: int,
+    minimum_cut_units: float,
+) -> list[_Option]:
+    """Return the candidate whole-number prices in one currency.
+
+    Args:
+        rank: Position of this currency among the candidates.
+        currency: The candidate currency.
+        value: The item's current price expressed in this currency (may be fractional).
+        discount_percent: The cut the user asked for, in percent.
+        minimum_cut_units: Minimum amount to take off, in this currency.
+
+    Returns:
+        list[_Option]: The whole numbers either side of the target, each strictly cheaper than the
+        current price. Empty when this currency can't express a lower price.
+
+    """
+    highest = math.ceil(value - _EPS) - 1  # must be strictly cheaper than now
+    if highest < 1:
+        return []
+    target = value * (1.0 - discount_percent / 100.0)
+    cap = math.floor(value - minimum_cut_units + _EPS) if minimum_cut_units > 0 else highest
+    options: dict[int, bool] = {}  # price -> forced
+    for n in (math.floor(target + _EPS), math.ceil(target - _EPS)):
+        price = min(n, highest)
+        forced = False
+        if price > cap:
+            price, forced = max(cap, 1), True
+        if price < 1:
+            continue
+        options[price] = options.get(price, False) or forced
+    return [
+        _Option(rank=rank, price=price, currency=currency, cut=(value - price) * 100.0 / value, forced=forced, value=value)
+        for price, forced in options.items()
+    ]
+
+
+def _pick(options: list[_Option], discount_percent: int) -> _Option:
+    """Pick the option closest to the requested cut (the bigger cut on a tie).
+
+    Args:
+        options: Accepted options in one currency (non-empty).
+        discount_percent: The cut the user asked for, in percent.
+
+    Returns:
+        _Option: The chosen option.
+
+    """
+    return min(options, key=lambda o: (round(abs(o.cut - discount_percent), 6), -o.cut))
+
+
+def _apply_ending(option: _Option, price_endings: str, max_cut: float) -> _Option:
+    """Lower the chosen price to a charm or round number when that costs little extra.
+
+    Args:
+        option: The exact price chosen.
+        price_endings: "exact", "charm" or "round".
+        max_cut: Largest cut, in percent, the result may have.
+
+    Returns:
+        _Option: The adjusted option, or `option` unchanged.
+
+    """
+    if price_endings not in {"charm", "round"} or option.value <= 0:
+        return option
+    styler = charm_price if price_endings == "charm" else round_price
+    price = styler(option.price, ending_allowance(option.value))
+    if price == option.price or price < 1:
+        return option
+    cut = (option.value - price) * 100.0 / option.value
+    if cut > max_cut + _EPS:
+        return option
+    return _Option(rank=option.rank, price=price, currency=option.currency, cut=cut, forced=option.forced, value=option.value)
+
+
+def choose_reprice(  # noqa: PLR0913
+    price: int,
+    currency: str | None,
+    currencies: Sequence[str],
+    *,
     discount_percent: int,
     max_actual_discount: int,
     get_exchange_rate: Callable[..., float],
     minimum_discount: int | None = None,
     minimum_discount_currency: str | None = None,
-) -> tuple[int | None, str | None, float]:
-    """Convert down the currency chain to find a valid discounted price.
+    switch_currency_above: int | None = None,
+    price_endings: str = "exact",
+) -> Reprice | None:
+    """Choose the new price whose real cut is closest to the cut the user asked for.
 
-    Attempt conversions until a price can be computed that respects
-    `max_actual_discount` while applying at least `discount_percent` when
-    possible.
+    The item's own currency is tried first, then each cheaper currency in `currencies`,
+    most valuable first (by live exchange rate, whatever order the list is in). For each, the
+    whole-number prices either side of the target are considered. The first currency that can
+    land inside `acceptable_cut_range` (half the requested cut up to `switch_currency_above`) wins,
+    using its price closest to the requested cut. If no currency can, the price closest to the
+    requested cut overall is used, as long as it doesn't cut more than `max_actual_discount`.
 
-    If `minimum_discount` is specified, the returned price will also satisfy
-    the configured minimum currency discount. If the requested percentage
-    discount already satisfies the minimum, it is used directly. Otherwise the
-    minimum discount result is chosen, and it may override `max_actual_discount`
-    when they conflict.
+    With `price_endings` "charm" or "round", the chosen price is then lowered to just below a round
+    number (100 -> 99, 90 -> 89) or to a round number (484 -> 480), but only when that takes off at
+    most 3% more of the old price (or 1 unit). It never raises the price.
+
+    A configured minimum discount is always taken off, even past `max_actual_discount`. When the
+    item's currency is unknown, only that same currency is considered.
 
     Args:
-        original_units: number of units in the original currency (e.g. 2 divines)
-        last_cur_type: the original currency type string
-        currencies: ordered list of currencies from highest to lowest
-        discount_percent: minimum discount percent to apply
-        max_actual_discount: maximum allowed actual discount percent
-        get_exchange_rate: callable used to fetch exchange rates. Signature
-            should accept keyword args `from_currency` and `to_currency` and
-            return a float rate.
-        minimum_discount: optional minimum discount amount to apply
-        minimum_discount_currency: optional currency type for minimum discount
+        price: The item's current whole-number price.
+        currency: The item's currency, or None when unknown.
+        currencies: Currencies the user lets F3 convert into.
+        discount_percent: The cut the user asked for, in percent.
+        max_actual_discount: The largest cut allowed, in percent.
+        get_exchange_rate: Rate lookup taking `from_currency` and `to_currency` keywords and
+            returning units of `to_currency` per one `from_currency`.
+        minimum_discount: Optional minimum amount to take off.
+        minimum_discount_currency: Currency of `minimum_discount`.
+        switch_currency_above: Cut, in percent, above which a cheaper currency is tried.
+            Defaults to `max_actual_discount`.
+        price_endings: "exact" (default), "charm" or "round".
 
     Returns:
-        A tuple (discounted_price_or_None, final_currency_or_None, actual_percent)
-        If no satisfactory conversion exists the first two elements are None
-        and `actual_percent` contains the last observed actual discount.
+        Reprice | None: The chosen price, or None when no lower price is possible.
+
+    Raises:
+        ValueError: If `price` is not positive.
 
     """
-    if original_units <= 0:
-        msg = "original_units must be > 0"
+    if price <= 0:
+        msg = "price must be > 0"
         raise ValueError(msg)
 
-    # Helper to compute discount and actual percent for a given integer price
-    def _calc(price: int, percent: int) -> tuple[int, float]:
-        return compute_discounted_price_and_actual(price, percent)
+    candidates: list[tuple[str | None, float]] = [(currency, 1.0)]
+    if currency is not None and currency in currencies:
+        candidates += _lower_currencies(currency, currencies, get_exchange_rate)
+    minimum = _minimum_in_item_currency(currency, minimum_discount, minimum_discount_currency, get_exchange_rate)
 
-    # Start with no conversion
-    current_currency = last_cur_type
-    currencies_list = list(currencies)
-    # Use original units when converting down the chain so rounding doesn't
-    # compound across steps.
-    units = int(original_units)
-    cumulative_rate = 1.0
-
-    min_candidate: tuple[int | None, str | None, float] | None = None
-    if minimum_discount is not None and minimum_discount_currency is not None:
-        min_candidate = _compute_minimum_price(
-            original_units=original_units,
-            current_currency=current_currency,
-            currencies=currencies_list,
-            minimum_discount=minimum_discount,
-            minimum_discount_currency=minimum_discount_currency,
-            get_exchange_rate=get_exchange_rate,
-        )
-
-    # initial price in the same currency
-    price = units
-    discounted, actual = _calc(price, discount_percent)
-    if actual <= float(max_actual_discount):
-        if min_candidate is None:
-            return discounted, current_currency, actual
-        min_discounted, min_currency, min_actual = min_candidate
-        if min_actual > actual:
-            return min_discounted, min_currency, min_actual
-        return discounted, current_currency, actual
-
-    # If the preferred discount is too high due to integer rounding,
-    # fall back to the configured maximum allowed actual discount.
-    if discount_percent != max_actual_discount:
-        discounted, actual = _calc(price, max_actual_discount)
-        if actual <= float(max_actual_discount):
-            if min_candidate is None:
-                return discounted, current_currency, actual
-            min_discounted, min_currency, min_actual = min_candidate
-            if min_actual > actual:
-                return min_discounted, min_currency, min_actual
-            return discounted, current_currency, actual
-
-    # If the percentage logic could not satisfy the min/max constraints,
-    # the configured minimum discount takes precedence when available.
-    if min_candidate is not None:
-        return min_candidate
-
-    # Try converting down the chain until we either succeed or run out of
-    # currencies.
-    if not current_currency or current_currency not in currencies_list:
-        return None, None, actual
-
-    idx = currencies_list.index(current_currency)
-    while idx < len(currencies_list) - 1:
-        next_idx = idx + 1
-        next_currency = currencies_list[next_idx]
-        try:
-            rate = get_exchange_rate(from_currency=current_currency, to_currency=next_currency)
-        except (LookupError, KeyError, ValueError, TypeError):
-            return None, None, actual
-
-        cumulative_rate *= float(rate)
-        price = int(units * cumulative_rate)
-
-        if price <= 0:
-            current_currency = next_currency
-            idx = next_idx
-            continue
-
-        # Try preferred discount first for this converted price.
-        discounted, actual = _calc(price, discount_percent)
-
-        # If the computed actual is within the allowed maximum, we're done.
-        if actual <= float(max_actual_discount):
-            return discounted, next_currency, actual
-
-        # Otherwise, try using max allowed actual discount as fallback.
-        if discount_percent != max_actual_discount:
-            discounted, actual = _calc(price, max_actual_discount)
-            if actual <= float(max_actual_discount):
-                return discounted, next_currency, actual
-
-        # advance to next currency in chain
-        current_currency = next_currency
-        idx = next_idx
-
-    # exhausted conversion chain without finding a satisfactory price
-    return None, None, actual
+    switch_at = max_actual_discount if switch_currency_above is None else switch_currency_above
+    low, high = acceptable_cut_range(discount_percent, switch_at, max_actual_discount)
+    best: _Option | None = None
+    for rank, (cur, rate) in enumerate(candidates):
+        options = _options_in_currency(rank, cur, price * rate, discount_percent, minimum * rate)
+        accepted = [o for o in options if o.forced or low - _EPS <= o.cut <= high + _EPS]
+        if accepted:
+            pick = _pick(accepted, discount_percent)
+            pick = _apply_ending(pick, price_endings, max(high, pick.cut))
+            return Reprice(price=pick.price, currency=pick.currency, cut_percent=pick.cut)
+        for o in options:
+            if o.cut > max_actual_discount + _EPS:
+                continue
+            if best is None or abs(o.cut - discount_percent) < abs(best.cut - discount_percent) - _EPS:
+                best = o
+    if best is None:
+        return None
+    best = _apply_ending(best, price_endings, max(float(max_actual_discount), best.cut if best.forced else 0.0))
+    return Reprice(price=best.price, currency=best.currency, cut_percent=best.cut)

@@ -1,55 +1,88 @@
-# PoE Marcut (Path of Exile 1 and 2 Market Cut)
+# PoE Marcut (Path of Exile 2 Market Cut)
+
+> **This is a fork** of [PoEMarcut by cdrg](https://github.com/cdrg/poemarcut), modified by [fedekotek](https://github.com/fedekotek) in 2026: Path of Exile 2 only, a new interface, smarter currency conversion, reprice history and more. Free software under GPLv3, like the original.
+
 You log in to PoE for the day and you have a bunch of unsold items in your merchant tabs.
 
 Are you going to price check every single one of them again? No way, total waste of time.
 
-Instead, PoEMarcut does the math for you in quickly adjusting item prices downward. Hover over an item, press F2+F3 to reduce its price by the % you set. Repeat on the next item. Do it every time you log on until items sell or they reach nothing and you vendor them.
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/I2I7ROZFD) / [![patreon](https://github.com/user-attachments/assets/d52158fe-389c-446e-9054-867f88c5462e)](https://patreon.com/cdrpt) / [![discord](https://cdn.prod.website-files.com/6257adef93867e50d84d30e2/66e3d74e9607e61eeec9c91b_Logo.svg)](https://discord.gg/gRMjT5gVms)
+Instead, PoEMarcut does the math for you in quickly adjusting item prices downward. Hover over an item, press F1, F2, F3 to reduce its price by the % you set. Repeat on the next item. Do it every time you log on until items sell or they reach nothing and you vendor them.
 
 ## Usage
-1. Run `poemarcut.exe`. The GUI window will open. Configure settings to your liking.
+1. Run `poemarcut.exe`. The window opens on **Overview**, which shows what F3 does to a price of 1 in each of your currencies, with live poe.ninja prices.
 2. Hover your mouse cursor over an item in a merchant tab.
-3. Press `F2` (default) or `right-click` to open the item price dialog.
-4. Press `F3` (default) to adjust the price text downward by 10% (default) and close the dialog.
-   (F3 will change to the next-lowest configured currency when the current amount is 1 or max_discount is exceeded.)
+3. Press `F1` to copy the item's price and currency. Nothing visible happens in-game.
+4. Press `F2` (or right-click) to open the item's price dialog.
+5. Press `F3` to set the new price, switch currency if needed, and confirm.
 
-- (Optional) Press `F1` (default) before `F2`  to copy the currency type from the item (only necessary if you want to capture the currency type for conversion)
-   
-Press `F6` (default) to disable hotkeys if desired. Hotkeys can be toggled from the GUI.
+A small pop-up near the cursor shows what F1 copied and what F3 did (turn these off in **Window**; problems always show). `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
 
-The new price is always rounded down (decimal is truncated), to ensure the price is always reduced, even when the existing price is `2` (which will become `1` unless configured otherwise).
+If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkeys** and press `F4` (Enter) after F3.
 
-An existing price of `1` will be changed into the next lowest currency if configured.
+Without `F1` the item's currency is unknown, so F3 still lowers the number but never switches currency.
 
-An optional setting `max_actual_discount` will prevent very low prices from being reduced further, eg `40%` will prevent `2` from being reduced to `1` (50% actual, 40% maximum).
+### How F3 picks the new price
+F3 aims for the discount (default 10%) and only uses whole numbers, so the real cut is usually a bit more or less.
 
-A list of currency conversions is also displayed per current poe.ninja economy data.
+1. It first tries the item's own currency. If it can cut there by between half the discount and **Switch currency above** (default 25%), it uses the price closest to the discount. E.g. `100 chaos` → `90 chaos`, `5 chaos` → `4 chaos` (−20%).
+2. Otherwise it tries each cheaper currency in your list, most valuable first (by live price, whatever order you added them in), and takes the first one that can. E.g. `1 divine` → `4 chaos` (−22%), `2 divine` → `9 chaos` (−12%) instead of `1 divine` (−50%).
+3. If no currency can, it uses the price closest to the discount, as long as it doesn't cut more than **Largest cut** (default 50%). E.g. `2 exalted` → `1 exalted`.
+
+An optional **Minimum discount** (an amount in a chosen currency) is always taken off, even past the largest cut. The discount can't be set above **Switch currency above** or **Largest cut**.
+
+### Price endings
+**Exact** (default) uses the price above. **Ends in 9** then drops it just below a round number (`90` → `89`, `1000` → `999`) and **Round** drops it to a round number (`484` → `480`), but only when that takes off at most 3% more of the old price (or 1 unit). They never raise the price and do nothing below 10.
+
+Why this is the rule: in large field studies buyers react to the *leftmost digit* of a price (Lyft rides, used cars, supermarket scanner data), so `99` vs `100` matters but `86` vs `89` doesn't. The broader "prices ending in 9 sell more" claim is weak in meta-analyses, and nobody has studied it in game markets, so Exact stays the default. Sources:
+- List, Muir, Pope & Sun (2023), "Left-Digit Bias at Lyft", *Review of Economic Studies* 90(6).
+- Strulov-Shlain (2023), "More Than a Penny's Worth: Left-Digit Bias and Firm Pricing", *Review of Economic Studies* 90(5).
+- Lacetera, Pope & Sydnor (2012), "Heuristic Thinking and Limited Attention in the Car Market", *American Economic Review* 102(5).
+- Anderson & Simester (2003), "Effects of $9 Price Endings on Retail Sales", *Quantitative Marketing and Economics* 1.
+- Troll et al. (2024), meta-analysis of just-below pricing (69 studies), *Journal of Consumer Psychology* 34(2).
+
+### Currencies
+Pick your league at the top of **Currencies** (the current challenge league is picked for you on first start). Add any merchant currency (Annulment, Vaal, …) there too. F3 only switches between currencies on your list; items priced in other currencies are lowered in their own currency. The list sorts itself by live price, and the add box tells you where a currency will go and whether F3 would use it. Currencies that barely trade are tagged **Low volume**, since their rate is less reliable.
+
+### History and stats
+Every price F3 lowers is saved to `history.jsonl`. **Overview** shows reprices this session, today (with a 14-day trend), all time and your average cut, plus the latest reprices. **History** lists everything by day with search, shows items you've lowered 3+ times (probably not selling), and exports to CSV.
+
+### About and updates
+**About** checks this fork's GitHub releases for a newer version (a dot appears next to About when one is out), links to this fork and the original project, and explains the GGG rules below with quotes.
 
 ## GGG TOS Compliance
-Completely [GGG TOS policy compliant](https://www.pathofexile.com/developer/docs#policy) and legal. The tool is a simple keyboard macro that only performs one 'server action' per key press, following the policy.
-You have to invoke each action of the tool on each item you want to reprice.
+Built to follow [GGG's third-party tool policy](https://www.pathofexile.com/developer/docs#policy). Each hotkey is pressed by you, does one set thing and performs one action in the game, and the clipboard is read at most once per key press. You have to invoke each step on each item you want to reprice. GGG hasn't reviewed or approved this tool; this is our reading of their policy, so use it at your own risk. The policy, word for word:
+
+> Macros must be invoked manually by the user (automated invocations such as but not limited to: timers, reacting to file changes, or from reading the screen are not allowed).
+>
+> Each macro invocation must have one set function (it cannot cycle between actions).
+>
+> The resulting function may only perform one action that interacts with the game (sending a single chat message or command counts as one action).
+>
+> Reading from the screen or clipboard may only be performed once per manual key press.
+
+This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 ## Installation / Running
 
-Download from [Github Releases](https://github.com/cdrg/poemarcut/releases/latest). Run `poemarcut.exe`.
+Download `poemarcut.zip` (or just `poemarcut.exe`) from this fork's [GitHub Releases](https://github.com/fedekotek/poemarcut/releases/latest) and run `poemarcut.exe`. Windows may warn that the app is unrecognised because it isn't code-signed; choose **More info → Run anyway**. Every push also builds `poemarcut.exe` in GitHub Actions (download it from the run's **Artifacts**), and `v*` tags publish a release.
 
-Alternatively [run the source from the command line](https://github.com/cdrg/poemarcut#running-from-the-command-line) with python.
+Alternatively [run the source from the command line](#running-from-the-command-line) with python.
 
 ## Settings
-Settings such as hotkeys, price adjustment percentage, leagues, etc can be edited in the GUI and are stored in `settings.yaml`.
-
-`settings.yaml` is created with defaults if it doesn't exist at start.
-
-This plain-text file can be edited with any text editor and contains descriptions of each setting.
+Everything is set in the window and saved to `settings.yaml` in `%APPDATA%\PoEMarcut`, together with the price cache, currency icons, `history.jsonl` and `poemarcut.log` (**About → Open folder**). A `settings.yaml` from an older version in the folder you start the app from is copied over once, and old PoE1/PoE2 settings are converted.
 
 ## Credits
-Inspired by the proof-of-concept by [@nickycakes](https://github.com/nickycakes/poe2price)
+- The original [PoEMarcut](https://github.com/cdrg/poemarcut) is by **cdrg**. Support them on [ko-fi](https://ko-fi.com/I2I7ROZFD) or [Patreon](https://patreon.com/cdrpt), or join their [Discord](https://discord.gg/gRMjT5gVms).
+- Inspired by the proof-of-concept by [@nickycakes](https://github.com/nickycakes/poe2price).
+- Currency prices and icons from [poe.ninja](https://poe.ninja) and GGG's image server; fonts are [Inter](https://rsms.me/inter/) (SIL Open Font License, `assets/fonts/OFL.txt`).
+
+## License
+GPLv3, see [LICENSE](LICENSE). Original work by cdrg; this fork was modified by fedekotek in 2026 (see the commit history for every change).
 
 ## Advanced
 
 ### Running from the command line
-Recommend running with `poetry`, eg `poetry run python poemarcut_gui.py`
+Recommend running with `poetry`, eg `poetry run python src/poemarcut_gui.py`
 
 - Download the repository via one of the options in the green Code button on Github (zip, clone, etc).
 
@@ -65,7 +98,7 @@ Recommend running with `poetry`, eg `poetry run python poemarcut_gui.py`
 5. `pipx install poetry` to get poetry
 6. Download/clone source from github somewhere
 7. `poetry install` in the source folder to initialize poetry environment for the folder
-8. `poetry run python poemarcut_gui.py` (or `poemarcut_cli.py`)
+8. `poetry run python src/poemarcut_gui.py`
 
 ### Building
-Run `poetry run build`.
+Run `poetry run build` on Windows (runs the tests, then builds `dist/poemarcut.exe`).

@@ -1,0 +1,291 @@
+"""The About page: version and update check, where the code lives, and whether the tool is allowed by GGG's rules."""
+
+from PyQt6.QtCore import QUrl
+from PyQt6.QtGui import QDesktopServices, QFont, QPainter, QPaintEvent, QPen
+from PyQt6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from poemarcut import __version__, paths, update
+from poemarcut.ui.controller import Controller
+from poemarcut.ui.fmt import clock
+from poemarcut.ui.pages import Page
+from poemarcut.ui.theme import AMBER, HAIR2, INK, INK2, INK3, LIVE
+from poemarcut.ui.widgets import Label, Panel, button
+
+# Quoted word for word from GGG's developer docs ("API Policies and Third-Party Requirements"),
+# each with how PoEMarcut follows it. Notes name the user's keys: {copy}, {open} and {price} are filled in.
+POLICY_QUOTES: tuple[tuple[str, str], ...] = (
+    (
+        (
+            "Macros must be invoked manually by the user (automated invocations such as but not limited to: timers, "
+            "reacting to file changes, or from reading the screen are not allowed)."
+        ),
+        "You press every key. PoEMarcut has no timers or auto-repeat and never watches the screen.",
+    ),
+    (
+        "Each macro invocation must have one set function (it cannot cycle between actions).",
+        "{copy} always copies the item, {open} always opens the price dialog, {price} always sets the new price.",
+    ),
+    (
+        (
+            "The resulting function may only perform one action that interacts with the game "
+            "(sending a single chat message or command counts as one action)."
+        ),
+        (
+            "That's why copying, opening the dialog and repricing are three separate keys. {price} fills in and confirms "
+            "one price for one item, the way one chat message is typed and sent."
+        ),
+    ),
+    (
+        "Reading from the screen or clipboard may only be performed once per manual key press.",
+        "{copy} and {price} each read the clipboard once. Nothing reads the screen or the game's memory.",
+    ),
+    (
+        (
+            "Introducing features against these guidelines or our Terms of Use can result in account termination "
+            "for you as well as your users."
+        ),
+        "So PoEMarcut won't merge keys or add automation, not even as an option.",
+    ),
+)
+GGG_NOTICE = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+
+
+def policy_note(note: str, controller: Controller) -> str:
+    """Fill the user's hotkeys into a policy note.
+
+    Args:
+        note (str): Note from `POLICY_QUOTES`, with {copy}, {open} and {price} placeholders.
+        controller (Controller): App state, for the bound keys.
+
+    Returns:
+        str: The note with key names, e.g. "F1 always copies the item, ...".
+
+    """
+    return note.format(
+        copy=controller.key("copyitem_key"),
+        open=controller.key("rightclick_key"),
+        price=controller.key("calcprice_key"),
+    )
+
+
+def update_hint(result: update.UpdateResult | None, *, checking: bool) -> tuple[str, str]:
+    """Describe the update check for the version row.
+
+    Args:
+        result (update.UpdateResult | None): Last check, if any.
+        checking (bool): A check is running.
+
+    Returns:
+        tuple[str, str]: Text and tone ("ok", "warn", "new" or "muted").
+
+    """
+    if checking:
+        return "Checking GitHub for a newer version…", "muted"
+    if result is None:
+        return "Not checked yet.", "muted"
+    at = clock(result.checked_at)
+    if result.state == update.AVAILABLE:
+        return f"Version {result.latest.lstrip('vV') if result.latest else '?'} is out. You have {__version__}.", "new"
+    if result.state == update.LATEST:
+        return f"You're on the latest version. Checked at {at}.", "ok"
+    if result.state == update.NO_RELEASES:
+        return f"No releases on GitHub yet, so there's nothing newer. Checked at {at}.", "muted"
+    return f"Couldn't reach GitHub. Checked at {at}.", "warn"
+
+
+class QuoteRow(QWidget):
+    """A quoted rule with a bar on its left and how PoEMarcut follows it underneath."""
+
+    def __init__(self, quote: str, note: str) -> None:
+        """Create the row.
+
+        Args:
+            quote (str): GGG's words.
+            note (str): How PoEMarcut follows them.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(30, 12, 16, 12)
+        lay.setSpacing(5)
+        self.quote = Label(f"“{quote}”", size=12.5, color=INK)
+        self.quote.setWordWrap(True)
+        self.note = Label(note, size=12, color=INK3)
+        self.note.setWordWrap(True)
+        lay.addWidget(self.quote)
+        lay.addWidget(self.note)
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the quote bar.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setPen(QPen(HAIR2, 2))
+        top = self.quote.geometry().top() + 2
+        p.drawLine(17, top, 17, self.quote.geometry().bottom() - 1)
+        p.end()
+
+
+class TextRow(QWidget):
+    """A row with a title and a wrapped paragraph."""
+
+    def __init__(self, title: str, body: str, control: QWidget | None = None) -> None:
+        """Create the row.
+
+        Args:
+            title (str): Heading.
+            body (str): Paragraph.
+            control (QWidget | None): Optional control on the right of the heading.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        self.title = Label(title, size=13, weight=QFont.Weight.Medium)
+        head.addWidget(self.title, 1)
+        if control is not None:
+            head.addWidget(control)
+        lay.addLayout(head)
+        self.body = Label(body, size=12.5, color=INK2)
+        self.body.setWordWrap(True)
+        lay.addWidget(self.body)
+
+
+class AboutPage(Page):
+    """Version, update check, links and the GGG policy."""
+
+    def __init__(self, controller: Controller) -> None:
+        """Create the page.
+
+        Args:
+            controller (Controller): App state.
+
+        Returns:
+            None
+
+        """
+        super().__init__("About", "PoEMarcut for Path of Exile 2.")
+        self.c = controller
+
+        app = Panel()
+        controls = QWidget()
+        lay = QHBoxLayout(controls)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.check_button = button("Check for updates", on_click=controller.check_update)
+        self.download_button = button("Download", primary=True, on_click=lambda: _open(update.GITHUB_RELEASE_URL))
+        self.download_button.setVisible(False)
+        lay.addWidget(self.check_button)
+        lay.addWidget(self.download_button)
+        self.version_row = app.add_row(f"Version {__version__}", "", controls)
+        app.add_row(
+            "Source code",
+            "github.com/fedekotek/poemarcut. This fork is Path of Exile 2 only.",
+            button("Open on GitHub", on_click=lambda: _open(update.GITHUB_REPO_URL)),
+        )
+        app.add_row(
+            "Original project",
+            "A fork of PoEMarcut by cdrg (github.com/cdrg/poemarcut). Thanks for the groundwork.",
+            button("View original", on_click=lambda: _open(update.UPSTREAM_REPO_URL)),
+        )
+        app.add_row(
+            "License",
+            "Free software under GPLv3, like the original. Modified by fedekotek, 2026.",
+            button("View license", on_click=lambda: _open(update.LICENSE_URL)),
+        )
+        folder = button("Open folder", on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.app_dir()))))
+        app.add_row("Settings, history and log", str(paths.app_dir()), folder)
+        self.add(app)
+
+        policy = Panel()
+        policy.add(
+            TextRow(
+                "Is this allowed?",
+                "PoEMarcut is built to follow the rules Grinding Gear Games sets for third-party tools. GGG hasn't "
+                "reviewed or approved it, so this is our reading of their policy, quoted word for word below. "
+                "Use it at your own risk.",
+            )
+        )
+        self.quotes = [policy.add(QuoteRow(q, policy_note(n, controller))) for q, n in POLICY_QUOTES]
+        policy.add_row(
+            "Source",
+            "GGG developer docs, “API Policies and Third-Party Requirements”.",
+            button("Read GGG's policy", on_click=lambda: _open(update.GGG_POLICY_URL)),
+        )
+        self.notice = Label(GGG_NOTICE, size=12, color=INK3)
+        notice_row = QWidget()
+        nl = QVBoxLayout(notice_row)
+        nl.setContentsMargins(16, 12, 16, 12)
+        nl.addWidget(self.notice)
+        policy.add(notice_row)
+        self.add(policy)
+        self.finish()
+
+        controller.update_status.connect(lambda _r: self._show_update())
+        controller.checking_update_changed.connect(lambda _b: self._show_update())
+        controller.settings_manager.settings_changed.connect(self._on_setting_changed)
+        self._show_update()
+
+    def _on_setting_changed(self, field: str, _value: object) -> None:
+        """Rename the keys in the policy notes when a hotkey changes.
+
+        Args:
+            field (str): "section.field" that changed.
+            _value (object): New value.
+
+        Returns:
+            None
+
+        """
+        if not field.startswith("keys."):
+            return
+        for row, (_quote, note) in zip(self.quotes, POLICY_QUOTES, strict=True):
+            row.note.setText(policy_note(note, self.c))
+
+    def _show_update(self) -> None:
+        """Show the latest update check.
+
+        Returns:
+            None
+
+        """
+        text, tone = update_hint(self.c.update_result, checking=self.c.checking_update)
+        color = {"ok": LIVE, "warn": AMBER, "new": INK}.get(tone, INK3)
+        self.version_row.hint.setText(text)
+        self.version_row.hint.set_color(color)
+        self.version_row.hint.setVisible(True)
+        self.check_button.setEnabled(not self.c.checking_update)
+        self.check_button.setText("Checking…" if self.c.checking_update else "Check for updates")
+        result = self.c.update_result
+        self.download_button.setVisible(result is not None and result.state == update.AVAILABLE)
+
+
+def _open(url: str) -> None:
+    """Open a link in the browser.
+
+    Args:
+        url (str): Link.
+
+    Returns:
+        None
+
+    """
+    QDesktopServices.openUrl(QUrl(url))
+
+
+__all__ = ["AboutPage"]

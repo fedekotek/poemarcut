@@ -9,13 +9,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+# A whole price: plain digits, or digits grouped in threes by commas, dots or (non-breaking) spaces.
+_PRICE_RE = re.compile(r"\d{1,3}(?:[,.\s\u00a0\u202f]\d{3})+|\d+")
+MAX_PRICE_DIGITS = 9
+
 
 def parse_int_price(raw: str) -> int:
-    """Parse a raw string into an integer price.
+    """Parse a whole price such as "42", "1,234" or "1 234".
 
-    Normalizes common thousands separators such as commas, dots, and
-    spaces (including non-breaking spaces) by removing any non-digit
-    characters before converting to ``int``.
+    The whole text must be the price: anything else (item text, words, "1.5") is rejected, so
+    text copied from the wrong place can never turn into a huge number.
 
     Args:
         raw: Raw input string possibly containing thousands separators.
@@ -24,20 +27,18 @@ def parse_int_price(raw: str) -> int:
         The parsed integer price.
 
     Raises:
-        ValueError: If the input does not contain any digits or cannot be
-            converted to an integer after normalization.
+        ValueError: If the text isn't a single whole price of at most 9 digits.
 
     """
     s = (raw or "").strip()
-    normalized = re.sub(r"[^\d]", "", s)
-    if not normalized:
+    if not _PRICE_RE.fullmatch(s):
         msg = f"invalid price: '{raw}'"
         raise ValueError(msg)
-    try:
-        return int(normalized)
-    except (ValueError, TypeError) as e:
-        msg = f"invalid price: '{raw}'"
-        raise ValueError(msg) from e
+    digits = re.sub(r"\D", "", s)
+    if len(digits) > MAX_PRICE_DIGITS:
+        msg = f"invalid price (too large): '{raw}'"
+        raise ValueError(msg)
+    return int(digits)
 
 
 @dataclass
