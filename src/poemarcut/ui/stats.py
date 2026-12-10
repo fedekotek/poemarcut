@@ -4,26 +4,26 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
-    QHelpEvent,
+    QHideEvent,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
 )
-from PyQt6.QtWidgets import QSizePolicy, QToolTip, QWidget
+from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from poemarcut.history import Entry, Stats
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.fmt import MINUS, clock, local_time, short_name
 from poemarcut.ui.theme import INK, INK2, INK3, font, hline
-from poemarcut.ui.widgets import IconStore, draw_orb
+from poemarcut.ui.widgets import IconStore, PointerTip, draw_orb
 
 
 def compact(n: float) -> str:
@@ -207,6 +207,7 @@ class StatsRow(QWidget):
     PAD = 16.0  # panel edge to the label's cap top, and the number's baseline to the panel edge
     GAP = 10.0  # label baseline to the number's cap top
     ICON_R = 5.5
+    TIP_DELAY_MS = 300  # hover time before the tip opens (display only)
 
     def __init__(self, tiles: Callable[[], Sequence[Tile]]) -> None:
         """Create the row.
@@ -230,8 +231,13 @@ class StatsRow(QWidget):
         self.height_px = round(self.value_y + self.PAD)
         self.setFixedHeight(self.height_px)
         self.setMouseTracking(True)
-        self._icons: list[tuple[QRectF, str]] = []  # info icon hit areas and their text, from the last paint
+        self._icons: list[tuple[QRectF, QPointF, str]] = []  # info icon hit area, centre and text, from the last paint
         self._hover: int | None = None
+        self.tip = PointerTip(self)
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(self.TIP_DELAY_MS)
+        self._tip_timer.timeout.connect(lambda: self.show_tip(self._hover))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._clock = QTimer(self)  # keeps "today" and "since" current; display only
         self._clock.setInterval(60_000)
@@ -257,28 +263,39 @@ class StatsRow(QWidget):
             str: Tooltip text.
 
         """
-        return next((text for rect, text in self._icons if rect.contains(pos)), "")
+        return next((text for rect, _c, text in self._icons if rect.contains(pos)), "")
 
-    def event(self, e: QEvent | None) -> bool:
-        """Show a tile's info as a tooltip while the mouse is on its info icon.
+    def show_tip(self, index: int | None) -> None:
+        """Open the tip for an info icon, pointing at it (or close it for None).
 
         Args:
-            e (QEvent | None): Event.
+            index (int | None): Icon index from the last paint.
 
         Returns:
-            bool: Whether the event was handled.
+            None
 
         """
-        if e is not None and e.type() == QEvent.Type.ToolTip and isinstance(e, QHelpEvent):
-            text = self.info_at(QPointF(e.pos()))
-            if text:
-                rect = next(r for r, t in self._icons if t == text)
-                QToolTip.showText(e.globalPos(), text, self, rect.toAlignedRect())
-            else:
-                QToolTip.hideText()
-                e.ignore()
-            return True
-        return super().event(e)
+        if index is None or index >= len(self._icons):
+            self.tip.hide()
+            return
+        _rect, centre, text = self._icons[index]
+        r = round(self.ICON_R)
+        anchor = QRect(self.mapToGlobal(centre.toPoint()) - QPoint(r, r), QSize(2 * r + 1, 2 * r + 1))
+        self.tip.show_for(anchor, text)
+
+    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
+        """Close the tip when the row is hidden (page switch, minimise).
+
+        Args:
+            event (QHideEvent | None): Hide event.
+
+        Returns:
+            None
+
+        """
+        self._tip_timer.stop()
+        self.tip.hide()
+        super().hideEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         """Brighten the info icon under the mouse.
@@ -292,10 +309,16 @@ class StatsRow(QWidget):
         """
         if event is None:
             return
-        hover = next((i for i, (rect, _t) in enumerate(self._icons) if rect.contains(event.position())), None)
+        hover = next((i for i, (rect, _c, _t) in enumerate(self._icons) if rect.contains(event.position())), None)
         if hover != self._hover:
             self._hover = hover
-            self.setCursor(Qt.CursorShape.WhatsThisCursor if hover is not None else Qt.CursorShape.ArrowCursor)
+            self.tip.hide()
+            if hover is None:
+                self._tip_timer.stop()
+                self.unsetCursor()
+            else:
+                self._tip_timer.start()
+                self.setCursor(Qt.CursorShape.WhatsThisCursor)
             self.update()
 
     def leaveEvent(self, _event: object) -> None:  # noqa: N802
@@ -308,6 +331,8 @@ class StatsRow(QWidget):
             None
 
         """
+        self._tip_timer.stop()
+        self.tip.hide()
         if self._hover is not None:
             self._hover = None
             self.unsetCursor()
@@ -355,7 +380,7 @@ class StatsRow(QWidget):
                 hovered = self._hover == len(self._icons)
                 draw_info_icon(p, cx, cy, INK2 if hovered else INK3, self.ICON_R)
                 hit = QRectF(cx - 10, cy - 10, 20, 20)
-                self._icons.append((hit, tile.info))
+                self._icons.append((hit, QPointF(cx, cy), tile.info))
             vx = _ink_x(left, tile.value, self.f_value)
             right = vx + theme.text(p, vx, self.value_y, tile.value, self.f_value, INK)
             if tile.unit:

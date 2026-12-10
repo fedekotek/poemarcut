@@ -285,10 +285,22 @@ def test_tile_info_is_a_tooltip_on_the_info_icon(qapp: QApplication) -> None:  #
     row.render(img)  # paint once so the icon positions are known
 
     assert len(row._icons) == 1  # only tiles with info get an icon
-    icon = row._icons[0][0]
+    icon, centre, _text = row._icons[0]
     assert row.info_at(icon.center()) == "Reprices today."
     assert row.info_at(QPointF(5, 5)) == ""
     assert row.height() < 80  # no caption line any more
+
+    row.show()
+    row.show_tip(0)
+    assert row.tip.isVisible()
+    assert row.tip.text == "Reprices today."
+    tip = row.tip.arrow_tip()
+    target = row.mapToGlobal(centre.toPoint())
+    assert abs(tip.x() - target.x()) <= 1  # the arrow points at the icon
+    assert 0 < tip.y() - target.y() <= row.ICON_R + row.tip.GAP + 2  # just below it
+
+    row.hide()
+    assert not row.tip.isVisible()
 
 
 # ----- hotkey names ------------------------------------------------------------------------------

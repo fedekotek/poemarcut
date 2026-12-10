@@ -8,7 +8,9 @@ from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
     QObject,
+    QPoint,
     QPointF,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -19,11 +21,14 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
+    QGuiApplication,
     QIcon,
     QKeyEvent,
     QLinearGradient,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
@@ -219,6 +224,120 @@ def key_label(key_str: str) -> str:
 
     """
     return key_str.upper() if len(key_str) <= 3 else key_str.replace("_", " ").title()  # noqa: PLR2004
+
+
+class PointerTip(QWidget):
+    """A tooltip with a small arrow pointing at the thing it explains.
+
+    It sits below its anchor (above it near the bottom of the screen), centred on it where the
+    screen allows, and the arrow always points at the anchor's centre.
+    """
+
+    ARROW = 6.0
+    GAP = 3.0  # anchor edge to the arrow's tip
+    PAD_X = 11.0
+    PAD_Y = 8.0
+    RADIUS = 7.0
+    MAX_TEXT_W = 260.0
+    FILL = QColor("#18181b")
+    BORDER = QColor(255, 255, 255, 30)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """Create the (hidden) tip.
+
+        Args:
+            parent (QWidget | None): Owner; the tip is destroyed with it.
+
+        Returns:
+            None
+
+        """
+        flags = Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowDoesNotAcceptFocus
+        super().__init__(parent, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.text = ""
+        self.below = True
+        self.arrow_x = 0.0  # arrow tip, in tip coordinates
+        self._font = font(12.5)
+        self._text_rect = QRectF()
+
+    def show_for(self, anchor: QRect, text: str) -> None:
+        """Show `text` pointing at `anchor`.
+
+        Args:
+            anchor (QRect): What the tip explains, in global (screen) coordinates.
+            text (str): Tip text; wraps at a comfortable width.
+
+        Returns:
+            None
+
+        """
+        self.text = text
+        fm = QFontMetricsF(self._font)
+        bounds = fm.boundingRect(QRectF(0, 0, self.MAX_TEXT_W, 10_000), Qt.TextFlag.TextWordWrap, text)
+        w = round(bounds.width() + 2 * self.PAD_X) + 1
+        h = round(bounds.height() + 2 * self.PAD_Y + self.ARROW) + 1
+        screen = QGuiApplication.screenAt(anchor.center()) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else QRect(0, 0, 10_000, 10_000)
+        self.below = anchor.bottom() + self.GAP + h <= area.bottom()
+        cx = anchor.center().x() + (anchor.width() % 2) / 2
+        x = round(min(max(cx - w / 2, area.left() + 4), area.right() - 4 - w))
+        y = round(anchor.bottom() + 1 + self.GAP if self.below else anchor.top() - self.GAP - h)
+        self.arrow_x = min(max(cx - x, self.RADIUS + self.ARROW), w - self.RADIUS - self.ARROW)
+        top = self.ARROW if self.below else 0.0
+        self._text_rect = QRectF(self.PAD_X, top + self.PAD_Y, bounds.width() + 1, bounds.height())
+        self.setGeometry(x, y, w, h)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def arrow_tip(self) -> QPoint:
+        """Return where the arrow points, in global coordinates.
+
+        Returns:
+            QPoint: The arrow's tip.
+
+        """
+        y = 0 if self.below else self.height()
+        return self.mapToGlobal(QPoint(round(self.arrow_x), y))
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the bubble, its arrow and the text.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h, a = float(self.width()), float(self.height()), self.ARROW
+        body = QRectF(0.5, a + 0.5, w - 1, h - a - 1) if self.below else QRectF(0.5, 0.5, w - 1, h - a - 1)
+        shape = QPainterPath()
+        shape.addRoundedRect(body, self.RADIUS, self.RADIUS)
+        arrow = QPainterPath()
+        ax = self.arrow_x
+        if self.below:
+            arrow.moveTo(ax - a, a + 1)
+            arrow.lineTo(ax, 0.5)
+            arrow.lineTo(ax + a, a + 1)
+        else:
+            arrow.moveTo(ax - a, h - a - 1)
+            arrow.lineTo(ax, h - 0.5)
+            arrow.lineTo(ax + a, h - a - 1)
+        arrow.closeSubpath()
+        shape = shape.united(arrow)
+        p.fillPath(shape, self.FILL)
+        p.setPen(QPen(self.BORDER, 1))
+        p.drawPath(shape)
+        p.setFont(self._font)
+        p.setPen(INK)
+        p.drawText(self._text_rect, int(Qt.TextFlag.TextWordWrap), self.text)
+        p.end()
 
 
 class Label(QLabel):
