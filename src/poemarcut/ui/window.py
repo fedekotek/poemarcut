@@ -46,6 +46,7 @@ from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
 from poemarcut.ui.controller import Controller
+from poemarcut.ui.guide_page import GuidePage
 from poemarcut.ui.history_page import HistoryPage
 from poemarcut.ui.pages import (
     CurrenciesPage,
@@ -71,6 +72,7 @@ RESIZE_BAND = 8
 MIN_SIZE = QSize(780, 560)
 PAGES = (
     ("overview", "Overview"),
+    ("guide", "Guide"),
     ("history", "History"),
     ("pricing", "Pricing"),
     ("currencies", "Currencies"),
@@ -78,8 +80,8 @@ PAGES = (
     ("window", "Window"),
     ("about", "About"),
 )
-SETTINGS_FROM = 2  # first page under the "Settings" label
-ABOUT_INDEX = 6  # set apart at the end of the list
+SETTINGS_FROM = 3  # first page under the "Settings" label
+ABOUT_INDEX = 7  # set apart at the end of the list
 
 
 def _grain() -> QPixmap:
@@ -185,6 +187,10 @@ def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None
         p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
         p.drawLine(QPointF(x + 7, y + 3.5), QPointF(x + 7, y + 7))
         p.drawLine(QPointF(x + 7, y + 7), QPointF(x + 9.5, y + 8.8))
+    elif kind == "guide":  # an open book
+        p.drawPolyline([QPointF(x + 7, y + 4), QPointF(x + 1, y + 2.5), QPointF(x + 1, y + 11.5), QPointF(x + 7, y + 13)])
+        p.drawPolyline([QPointF(x + 7, y + 4), QPointF(x + 13, y + 2.5), QPointF(x + 13, y + 11.5), QPointF(x + 7, y + 13)])
+        p.drawLine(QPointF(x + 7, y + 4), QPointF(x + 7, y + 13))
     elif kind == "about":
         p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
         p.drawLine(QPointF(x + 7, y + 6.2), QPointF(x + 7, y + 10))
@@ -574,17 +580,21 @@ class MainWindow(QWidget):
         body.addWidget(self.sidebar)
         self.stack = QStackedWidget()
         self.overview = OverviewPage(controller)
+        self.guide = GuidePage(controller)
         self.history = HistoryPage(controller)
         self.about = AboutPage(controller)
         self.pricing = PricingPage(controller)
+        self.currencies = CurrenciesPage(controller)
         self.hotkeys = HotkeysPage(controller)
+        self.window_page = WindowPage(controller)
         self.pages = [
             self.overview,
+            self.guide,
             self.history,
             self.pricing,
-            CurrenciesPage(controller),
+            self.currencies,
             self.hotkeys,
-            WindowPage(controller),
+            self.window_page,
             self.about,
         ]
         for page in self.pages:
@@ -600,6 +610,9 @@ class MainWindow(QWidget):
         self.title_bar.minimize_clicked.connect(self.minimize)
         self.sidebar.page_selected.connect(self.show_page)
         self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
+        self.overview.recent.open_guide.connect(self.open_guide)
+        self.hotkeys.open_guide.connect(self.open_guide)
+        self.guide.finished.connect(lambda: self.show_page(self.pages.index(self.overview)))
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
@@ -611,6 +624,8 @@ class MainWindow(QWidget):
         self._save_timer.timeout.connect(self._save_geometry)
         self._restore_geometry()
         self._apply_on_top(self.sm.settings.gui.always_on_top)
+        if not self.sm.settings.gui.guide_seen:
+            self.open_guide()  # first run: start with how to use it
 
     # ----- pages, tray and pop-up ----------------------------------------------------------------
 
@@ -624,9 +639,20 @@ class MainWindow(QWidget):
             None
 
         """
+        if self.stack.currentWidget() is self.guide and self.pages[index] is not self.guide:
+            self.guide.mark_seen()  # left the guide: don't open it at start any more
         self.stack.setCurrentIndex(index)
         self.snackbar.raise_()  # switching raises the new page, which would cover a message still showing
         self.sidebar.set_current(index)
+
+    def open_guide(self) -> None:
+        """Show the how-to guide.
+
+        Returns:
+            None
+
+        """
+        self.show_page(self.pages.index(self.guide))
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         """Create the tray icon and its menu.

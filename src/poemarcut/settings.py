@@ -160,6 +160,7 @@ class GuiSettings(BaseModel):
     start_minimized: bool = Field(default=False, description="Start hidden in the system tray")
     start_with_windows: bool = Field(default=False, description="Start PoEMarcut when you sign in to Windows")
     show_toast: bool = Field(default=True, description="Show a short pop-up near the cursor after each reprice")
+    guide_seen: bool = Field(default=False, description="The how-to guide was finished or left once; until then it opens at start")
 
 
 class CurrencySettings(BaseModel):

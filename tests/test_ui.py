@@ -69,7 +69,7 @@ def test_ladder_is_sorted_by_value_and_previews_f3(window: MainWindow) -> None:
 
 
 def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
-    page = window.pages[0]
+    page = window.overview
     page.try_currency.set_currencies(window.c.ladder(), "chaos")
     page.try_price.setValue(100)
 
@@ -77,7 +77,7 @@ def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
 
 
 def test_pricing_page_saves_settings(window: MainWindow) -> None:
-    page = window.pages[2]
+    page = window.pricing
     page.discount.setValue(15)
     page.endings.set_value("charm")
     page.endings.changed.emit("charm")
@@ -89,7 +89,7 @@ def test_pricing_page_saves_settings(window: MainWindow) -> None:
 
 
 def test_adding_and_removing_currencies(window: MainWindow) -> None:
-    page = window.pages[3]
+    page = window.currencies
     page.add_combo.set_currencies(page._available(), "vaal")
     page._add()
     assert "vaal" in window.sm.settings.currency.currencies
@@ -99,7 +99,7 @@ def test_adding_and_removing_currencies(window: MainWindow) -> None:
 
 
 def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
-    page = window.pages[3]
+    page = window.currencies
     page.add_combo.set_currencies(page._available(), "vaal")
     page._update_add_hint()
 
@@ -109,7 +109,7 @@ def test_add_hint_explains_placement_and_low_volume(window: MainWindow) -> None:
 
 
 def test_duplicate_hotkey_is_refused(window: MainWindow) -> None:
-    page = window.pages[4]
+    page = window.hotkeys
     page._save(window.sm, "calcprice_key", "f1")
 
     assert window.sm.settings.keys.calcprice_key == "f3"

@@ -224,6 +224,7 @@ class RecentView(QWidget):
     ROW_H = 30
     HEAD_H = 40
     view_all = pyqtSignal()
+    open_guide = pyqtSignal()
 
     def __init__(self, controller: Controller) -> None:
         """Create the view.
@@ -240,7 +241,8 @@ class RecentView(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self._link = QRectF()
-        self._hover_link = False
+        self._guide_link = QRectF()  # "How to use", shown while the list is empty
+        self._hover_link: str | None = None
         controller.event_received.connect(lambda _e: self._relayout())
         controller.history_changed.connect(self._relayout)
         controller.icons.icon_ready.connect(lambda _id: self.update())
@@ -280,11 +282,27 @@ class RecentView(QWidget):
         """
         if event is None:
             return
-        hover = self._link.contains(event.position())
+        hover = self._link_at(event.position())
         if hover != self._hover_link:
             self._hover_link = hover
             self.setCursor(Qt.CursorShape.PointingHandCursor if hover else Qt.CursorShape.ArrowCursor)
             self.update()
+
+    def _link_at(self, pos: QPointF) -> str | None:
+        """Return which link is under a point.
+
+        Args:
+            pos (QPointF): Point.
+
+        Returns:
+            str | None: "history", "guide" or None.
+
+        """
+        if self._link.contains(pos):
+            return "history"
+        if not self._guide_link.isEmpty() and self._guide_link.contains(pos):
+            return "guide"
+        return None
 
     def leaveEvent(self, _event: object) -> None:  # noqa: N802
         """Clear the link hover.
@@ -297,12 +315,12 @@ class RecentView(QWidget):
 
         """
         if self._hover_link:
-            self._hover_link = False
+            self._hover_link = None
             self.unsetCursor()
             self.update()
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        """Open the History page from the link.
+        """Open the History page or the guide from their links.
 
         Args:
             event (QMouseEvent | None): Mouse event.
@@ -311,8 +329,13 @@ class RecentView(QWidget):
             None
 
         """
-        if event is not None and event.button() == Qt.MouseButton.LeftButton and self._link.contains(event.position()):
+        if event is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        link = self._link_at(event.position())
+        if link == "history":
             self.view_all.emit()
+        elif link == "guide":
+            self.open_guide.emit()
 
     def _keys(self) -> str:
         """Return the copy, open and reprice keys in order, e.g. "F1, F2, F3".
@@ -340,14 +363,19 @@ class RecentView(QWidget):
         theme.text(p, 16, 25, "Recent", font(13, QFont.Weight.Medium), INK)
         label = "View all history"
         f = font(12, QFont.Weight.Medium)
-        lw = theme.text(p, w - 16, 25, label, f, INK if self._hover_link else INK2, "r")
+        lw = theme.text(p, w - 16, 25, label, f, INK if self._hover_link == "history" else INK2, "r")
         self._link = QRectF(w - 16 - lw - 6, 8, lw + 12, 26)
         hline(p, 16, w, self.HEAD_H)
         lines = self._lines()
+        self._guide_link = QRectF()
         if not lines:
-            theme.text(
-                p, 16, self.HEAD_H + self.ROW_H / 2 + 5, f"Hover an item in your shop and press {self._keys()}. Reprices show up here.", font(12.5), INK3
-            )
+            base = self.HEAD_H + self.ROW_H / 2 + 5
+            gw = theme.text(p, w - 16, base, "How to use", f, INK if self._hover_link == "guide" else INK2, "r")
+            self._guide_link = QRectF(w - 16 - gw - 6, base - 17, gw + 12, 24)
+            f_empty = font(12.5)
+            empty = f"Hover an item in your shop and press {self._keys()}. Reprices show up here."
+            empty = QFontMetricsF(f_empty).elidedText(empty, Qt.TextElideMode.ElideRight, w - 32 - gw - 16)
+            theme.text(p, 16, base, empty, f_empty, INK3)
         now = time.time()
         copied_note = f"copied \u00b7 now {self.c.key('rightclick_key')}, then {self.c.key('calcprice_key')}"
         for i, ev in enumerate(lines):
@@ -1239,6 +1267,8 @@ HOTKEYS_SUBTITLE = (
 class HotkeysPage(Page):
     """Key bindings, plus how the reprice key confirms and pastes."""
 
+    open_guide = pyqtSignal()
+
     def __init__(self, controller: Controller) -> None:
         """Create the page.
 
@@ -1250,6 +1280,8 @@ class HotkeysPage(Page):
 
         """
         super().__init__("Hotkeys", HOTKEYS_SUBTITLE)
+        self.guide_button = button("How to use", on_click=self.open_guide.emit)
+        self.header.addWidget(self.guide_button, 0, Qt.AlignmentFlag.AlignTop)
         sm = controller.settings_manager
         lg = sm.settings.logic
         keys = Panel()
