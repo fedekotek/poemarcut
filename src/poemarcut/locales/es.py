@@ -10,7 +10,7 @@ Words used throughout (keep them consistent):
 - largest cut = rebaja máxima; minimum cut = rebaja mínima; price floor = precio mínimo
 - price dialog = ventana de precio; price box = casilla de precio; hover = pasar el cursor / apuntar
 - hotkeys = teclas; press = presionar; vendor = vender al mercader; league = liga; shop = tienda
-- "{value} given up" = "{value} de rebaja" (no gender or number to agree with)
+- "given up" (value lost to cuts) = cedido: "{value} cedidos", "Cedido hoy"
 - settings = ajustes; pop-ups = avisos; tray = bandeja; release page = página de descargas
 """
 
@@ -137,16 +137,16 @@ CATALOG: dict[str, str] = {
     "Restart PoEMarcut to switch the language.": "Reinicia PoEMarcut para cambiar el idioma.",
     "For the window, pop-ups and messages. Takes effect after a restart.": "Para la ventana, los avisos y los mensajes. Se aplica al reiniciar.",
     "Preview": "Vista previa",
-    # poemarcut/ui/chrome.py: sidebar
+    # poemarcut/ui/chrome.py: sidebar (the status card fits about 15 characters a line)
     "Settings": "Ajustes",
     "Turn the hotkeys on or off": "Activar o desactivar las teclas",
     "Hotkeys paused": "Teclas en pausa",
-    "Switch on to use": "Actívalas para usarlas",
+    "Switch on to use": "Actívalas aquí",
     "Hotkeys on": "Teclas activas",
-    "Dev mode on": "Modo desarrollador",
-    "Waiting for PoE2": "Esperando a PoE2",
+    "Dev mode on": "Modo dev activo",
+    "Waiting for PoE2": "Esperando PoE2",
     "{key} to pause": "{key} para pausar",
-    "Switch off to pause": "Apágalas para pausar",
+    "Switch off to pause": "Apágalas aquí",
     # poemarcut/ui/controller.py
     "Couldn't download the update. Opening the release page instead.": "No se pudo descargar la actualización. Se abre la página de descargas.",
     "Couldn't start the update. Opening the release page instead.": "No se pudo iniciar la actualización. Se abre la página de descargas.",
@@ -209,10 +209,10 @@ CATALOG: dict[str, str] = {
     "the open key": "la tecla de abrir",
     "the reprice key": "la tecla de rebajar",
     "types it, then {key}": "lo escribe, luego {key}",
-    "types it, then confirm": "lo escribe, luego confirmas",
+    "types it, then confirm": "lo escribe, tú confirmas",
     "Hover an item": "Apunta a un objeto",
-    "in your merchant tab": "en tu pestaña de mercader",
-    "Hover an item in your merchant tab": "Pasa el cursor sobre un objeto de tu pestaña de mercader",
+    "in your merchant tab": "en tu tienda",
+    "Hover an item in your merchant tab": "Apunta a un objeto de tu tienda",
     "Open your shop in Path of Exile 2 and point at the item you want to sell for less. Its tooltip shows the price.": "Abre tu tienda en Path of Exile 2 y apunta al objeto que quieres vender más barato. Su descripción muestra el precio.",
     "Copy it": "Cópialo",
     "reads the price": "lee el precio",
@@ -282,7 +282,7 @@ CATALOG: dict[str, str] = {
     # poemarcut/ui/pages/general.py
     "Open PoEMarcut in the tray, hotkeys on, when you sign in to Windows.": "Abre PoEMarcut en la bandeja, con las teclas activas, al iniciar sesión en Windows.",
     "General": "General",
-    "How PoEMarcut starts, sits on your desktop and lets you know what happened.": "Cómo arranca PoEMarcut, cómo se queda en tu escritorio y cómo te avisa lo que pasó.",
+    "How PoEMarcut starts, sits on your desktop and lets you know what happened.": "Cómo arranca PoEMarcut, dónde se queda en tu escritorio y cómo te avisa lo que pasó.",
     "Only available on Windows.": "Solo disponible en Windows.",
     "Start-up": "Inicio",
     "Start with Windows": "Iniciar con Windows",
@@ -314,7 +314,7 @@ CATALOG: dict[str, str] = {
     "All files": "Todos los archivos",
     "Couldn't import {file}: {reason}.": "No se pudo importar {file}: {reason}.",
     # poemarcut/ui/pages/hotkeys.py
-    "Hover an item in your shop, then press them in order. Keys only work while Path of Exile 2 is the active window. Click a key to change it.": "Pasa el cursor sobre un objeto de tu tienda y presiónalas en orden. Las teclas solo funcionan cuando Path of Exile 2 es la ventana activa. Haz clic en una tecla para cambiarla.",
+    "Hover an item in your shop, then press them in order. Keys only work while Path of Exile 2 is the active window. Click a key to change it.": "Pasa el cursor sobre un objeto de tu tienda y presiona estas teclas en orden. Las teclas solo funcionan cuando Path of Exile 2 es la ventana activa. Haz clic en una tecla para cambiarla.",
     "Copy item": "Copiar objeto",
     "Reads the hovered item's price and currency.": "Lee el precio y la moneda del objeto bajo el cursor.",
     "Open price": "Abrir precio",
@@ -362,7 +362,7 @@ CATALOG: dict[str, str] = {
     "Add currencies in the Currencies tab.": "Agrega monedas en la pestaña Monedas.",
     "The last download failed.": "La última descarga falló.",
     "Try a price": "Prueba un precio",
-    "Listed at": "Precio actual",
+    "Listed at": "Precio",
     "Type any price to see what {key} would change it to.": "Escribe cualquier precio para ver a cuánto lo bajaría {key}.",
     "Refreshing…": "Actualizando…",
     "Pick a currency": "Elige una moneda",
@@ -395,7 +395,7 @@ CATALOG: dict[str, str] = {
     "Each {key} takes off at least the value of {amount} {currency}, so anything listed under {under} {short} drops by more than {cut}%.": "Cada {key} baja al menos el valor de {amount} {currency}, así que todo lo que cueste menos de {under} {short} baja más del {cut}%.",
     "How much each {key} press lowers a price. At {cut}%, 100 becomes {result}.": "Cuánto baja un precio cada vez que presionas {key}. Con {cut}%, 100 pasa a {result}.",
     "When cutting in the item's own currency would take off more than {switch}%, {key} moves to a cheaper currency on your list.": "Cuando rebajar en la moneda del objeto quitaría más del {switch}%, {key} pasa a una moneda más barata de tu lista.",
-    "Small prices need this: 2 can only drop to 1, which is 50%, not {cut}%.": "Los precios chicos lo necesitan: 2 solo puede bajar a 1, que es un 50%, no un {cut}%.",
+    "Small prices need this: 2 can only drop to 1, which is 50%, not {cut}%.": "Los precios bajos lo necesitan: 2 solo puede bajar a 1, que es un 50%, no un {cut}%.",
     "{key} stops at {floor} {currency} and tells you instead of cutting further.": "{key} se detiene en {floor} {currency} y te avisa en vez de seguir bajando.",
     "Take off at least": "Bajar al menos",
     "Never below": "Nunca menos de",
@@ -407,7 +407,7 @@ CATALOG: dict[str, str] = {
     "{price} {currency} becomes {new_price} {new_currency}": "{price} {currency} pasa a {new_price} {new_currency}",
     # poemarcut/ui/stats.py: stat tiles
     "How much real value each reprice took off this session, on average. {switched} of {total} moved to a cheaper currency.": "Cuánto valor real quitó cada rebaja en esta sesión, en promedio. {switched} de {total} pasaron a una moneda más barata.",
-    "Given up today": "Rebajado hoy",
+    "Given up today": "Cedido hoy",
     "What today's reprices took off, in {currency} at the prices back then.": "Lo que quitaron las rebajas de hoy, en {currency} y a los precios de ese momento.",
     "How much real value each reprice took off, on average. Nothing this session yet, so this is all time.": "Cuánto valor real quitó cada rebaja, en promedio. Todavía no hay nada en esta sesión, así que es el total de siempre.",
     "How much real value each reprice takes off, on average. Shows up after your first one.": "Cuánto valor real quita cada rebaja, en promedio. Aparece después de la primera.",
@@ -430,7 +430,7 @@ CATALOG: dict[str, str] = {
     "last {age}": "última {age}",
     "{count} item lowered": "{count} objeto rebajado",
     "{count} items lowered": "{count} objetos rebajados",
-    "{value} given up": "{value} de rebaja",
+    "{value} given up": "{value} cedidos",
     "average cut {percent}": "rebaja promedio {percent}",
     "currency not copied": "moneda no copiada",
     # poemarcut/ui/week_view.py
@@ -442,7 +442,7 @@ CATALOG: dict[str, str] = {
     "in the last {days} days": "en los últimos {days} días",
     "No currencies known": "Sin monedas conocidas",
     "Other": "Otras",
-    "{day}: {count}, {value} given up": "{day}: {count}, {value} de rebaja",
+    "{day}: {count}, {value} given up": "{day}: {count}, {value} cedidos",
     # poemarcut/ui/widgets.py
     "Press a key…": "Presiona una tecla…",
     "Not set": "Sin asignar",

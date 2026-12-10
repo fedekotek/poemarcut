@@ -7,8 +7,8 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
 
 ## Layout
 - `src/poemarcut_gui.py` — entry point: single-instance check first, then logging to `poemarcut.log`, then
-  settings, fonts, style sheet, window, tray, `--minimized` (used by start with Windows). Network work starts
-  after the window shows.
+  settings, `i18n.set_language` (before any widget), fonts, style sheet, window, tray, `--minimized` (used by
+  start with Windows). Network work starts after the window shows.
 - `src/poemarcut/ui/` — the GUI, a frameless painted window in a "shadcn/Profound" style:
   - `theme.py` — colour tokens mutated in place by `theme.apply(mode, accent)` (dark/light, mono/gold; emits
     `theme.changes.changed`), Inter fonts in `assets/fonts`, painting helpers, style sheet. No `QColor("#…")`
@@ -33,6 +33,13 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   show-window key (no focus gate, never touches the game). F3 uses one settings snapshot and cached prices
   (`currency.cached_prices`), never a download. Reports what happened to the GUI as `HotkeyEvent`s.
 - `src/poemarcut/hotkeys.py` — key parsing and `key_label` (one display name for keys everywhere); no Qt.
+- `src/poemarcut/i18n.py` — `tr(english, **values)`, `trn` (plurals), `tr_in` (a given language), `N_` (mark a
+  module-level constant, translate it where it's shown); no Qt, safe from the hotkey worker. The language is
+  `GuiSettings.language` ("en"/"es"; a first run follows the system locale, older files stay "en"), set once
+  at start-up, so switching needs a restart. `src/poemarcut/locales/es.py` — the Spanish catalog
+  `{english: spanish}` (neutral Latin American, "tú"; its docstring lists the words to keep consistent).
+- `src/poemarcut/restart.py` — "Restart now" after a language change: releases the single-instance lock,
+  starts a detached copy with `--restarted` (waits for the lock, opens its window), then the window quits.
 - `src/poemarcut/logic.py` — **pure** pricing math: `choose_reprice` (discount %, switch-currency
   threshold, max cut, minimum cut, price floor, converting down the user's currencies by live value), price
   endings (`charm_price`/`round_price`: only lower, ≤3% extra or 1 unit, ≥10) and `reprice_with`, the one
@@ -106,6 +113,10 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
   mass-reformat (the repo is not `ruff format`-clean and line length is long).
 - UI copy: plain, short sentences in the user's words ("cut", not "discount" in prose); name the user's bound
   keys via `controller.key(...)` rather than hard-coding F1/F3.
+- User-facing strings go through `i18n.tr` (or `trn`/`N_`) with `{placeholders}`, never an f-string, and need
+  a Spanish entry in `locales/es.py`; `tests/test_i18n.py` fails on a missing, stale or mismatched entry.
+  Not translated: log messages, currency and key names, PoEMarcut/poe.ninja/GitHub, and GGG's policy quotes
+  (About page, developer-mode dialog), which stay word for word in English. Check that longer Spanish fits.
 - Version lives in both `pyproject.toml` and `src/poemarcut/__init__.py` — bump together (`tests/test_build.py`
   checks they match).
 - Hotkey/clipboard/Win32 behaviour can't be exercised here; cover logic in `logic.py`/`item.py` with unit

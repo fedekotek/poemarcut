@@ -75,7 +75,7 @@ Playing more than one league? Turn on **Separate settings for each league**, and
 
 **General** covers start-up (start with Windows, start in the tray), the window (always on top, minimize to tray), feedback (pop-ups, and optional sounds for when pop-ups can't show over a fullscreen game), and sharing: **Export…** saves your pricing, currencies, hotkeys and window choices to a file a friend can **Import…**. League, delays, start-up and developer mode are never in that file.
 
-**Appearance** switches between Dark and Light, and between a plain Mono accent and a PoE-style Gold.
+**Appearance** switches between Dark and Light, and between a plain Mono accent and a PoE-style Gold. It also switches the language between English and Español, after a restart (the first start follows Windows).
 
 **Guide** replays the walkthrough. **About** shows your version and checks GitHub for a newer one. When there is one, **Update now** downloads it, checks it against the checksum GitHub publishes, swaps it in and restarts. If anything goes wrong it opens the release page instead.
 
