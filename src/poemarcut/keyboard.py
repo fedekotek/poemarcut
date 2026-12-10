@@ -40,6 +40,8 @@ _state_lock = Lock()
 _last_price: int | None = None
 _last_type: str | None = None
 _last_item_name: str | None = None
+_last_item_text: str | None = None
+ITEM_TEXT_LIMIT = 6000  # characters of copied item text kept for the window's item tooltip
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class HotkeyEvent:
         new_price: Price after a reprice.
         new_currency: Currency after a reprice.
         cut_percent: Real value cut by a reprice, in percent.
+        item_text: The item's full text as F1 copied it (shown when its name is hovered in the window).
         at: When it happened (time.time()).
 
     """
@@ -67,6 +70,7 @@ class HotkeyEvent:
     new_price: int | None = None
     new_currency: str | None = None
     cut_percent: float | None = None
+    item_text: str | None = None
     at: float = field(default_factory=time.time)
 
 
@@ -414,13 +418,14 @@ def _handle_copy_item() -> None:
         None
 
     """
-    global _last_price, _last_type, _last_item_name
+    global _last_price, _last_type, _last_item_name, _last_item_text
     item, text = _copy_hovered_item()
     note = item.note if item is not None else None
     if item is not None and note is not None and note.price is not None and note.currency:
         logger.info("Extracted price '%s' and currency '%s' from hovered item '%s'.", note.price, note.currency, item.name)
+        item_text = text.strip()[:ITEM_TEXT_LIMIT] or None
         with _state_lock:
-            _last_price, _last_type, _last_item_name = note.price, note.currency, item.name
+            _last_price, _last_type, _last_item_name, _last_item_text = note.price, note.currency, item.name, item_text
         _emit(
             HotkeyEvent(
                 kind="copied",
@@ -428,11 +433,12 @@ def _handle_copy_item() -> None:
                 item_name=item.name,
                 old_price=note.price,
                 old_currency=note.currency,
+                item_text=item_text,
             ),
         )
         return
     with _state_lock:
-        _last_price, _last_type, _last_item_name = None, None, None
+        _last_price, _last_type, _last_item_name, _last_item_text = None, None, None, None
     item_name = None
     if _is_price_box_text(text):
         message = tr("{key} copied the price box. Press it on the item before opening the price dialog.", key=_key_name("copyitem_key"))
@@ -490,10 +496,11 @@ def currency_name(currency_id: str | None) -> str:
     return constants.MERCHANT_CURRENCIES.get(currency_id, currency_id)
 
 
-def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: C901, PLR0915
+def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # noqa: C901, PLR0911, PLR0912, PLR0915
     """Work out the new price for the open price dialog, paste it and, if needed, switch currency.
 
-    When the price is already at the user's price floor nothing is pasted; a warning says so.
+    When the price is already at the user's price floor nothing is pasted; a warning says so. With "Only
+    reprice copied items" on (the default), nothing is sent to the game until F1 has read the item.
 
     Prices come from what `currency.store` holds now (old ones included): this never downloads, so
     the keys sent after ctrl+c never wait on the network. The controller keeps the prices fresh.
@@ -505,20 +512,32 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
         None
 
     """
-    global _last_price, _last_type, _last_item_name
+    global _last_price, _last_type, _last_item_name, _last_item_text
     # One settings snapshot for the whole key press (SettingsManager.update replaces the sections, never
     # edits them), so a change saved while this runs can't mix old and new values.
     current = settings_manager.settings
     logic_settings, currency_settings = current.logic, current.currency
     currencies = list(currency_settings.currencies)
 
+    with _state_lock:
+        last_price, last_cur_type, item_name, item_text = _last_price, _last_type, _last_item_name, _last_item_text
+    if last_price is None and logic_settings.require_copy:
+        # Without a copy the item and its currency are unknown: the cut could hit the wrong item and the
+        # history would get a row with no name. Stop before touching the game.
+        message = tr(
+            "Press {copy_key} on the item first, so {reprice_key} knows what it's lowering.",
+            copy_key=_key_name("copyitem_key"),
+            reprice_key=_key_name("calcprice_key"),
+        )
+        logger.info(message)
+        _emit(HotkeyEvent(kind="warning", message=message))
+        return
+
     # Copy the (pre-selected) price in the dialog. Clear the clipboard first so that, if nothing is
     # copied (no dialog open), an old number left on the clipboard isn't mistaken for the price.
     pyperclip.copy("")
     pyautogui.hotkey("ctrl", "c")
     time.sleep(_ITEM_COPY_DELAY)  # give the game time to put the price on the clipboard
-    with _state_lock:
-        last_price, last_cur_type, item_name = _last_price, _last_type, _last_item_name
 
     try:
         raw_clip = pyperclip.paste()
@@ -618,12 +637,13 @@ def _handle_calc_price(settings_manager: settings.SettingsManager) -> None:  # n
                 new_price=reprice.price,
                 new_currency=new_cur,
                 cut_percent=reprice.cut_percent,
+                item_text=item_text,
             ),
         )
     finally:
         # The remembered price was used (or doesn't match); it's no longer valid.
         with _state_lock:
-            _last_price, _last_type, _last_item_name = None, None, None
+            _last_price, _last_type, _last_item_name, _last_item_text = None, None, None, None
 
 
 def _right_click() -> None:

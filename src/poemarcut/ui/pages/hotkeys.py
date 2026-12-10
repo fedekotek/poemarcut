@@ -62,6 +62,7 @@ class HotkeysPage(Page):
         self.header.addWidget(self.guide_button, 0, Qt.AlignmentFlag.AlignTop)
         sm = controller.settings_manager
         lg = sm.settings.logic
+        self._sm = sm
         self.section(tr("In the game"))
         keys = Panel()
         app_keys = Panel()
@@ -73,7 +74,7 @@ class HotkeysPage(Page):
             self.rows[name] = (app_keys if name in APP_KEYS else keys).add_row(tr(label), tr(hint) if hint else "", field)
             self.fields[name] = field
             if name == "calcprice_key":
-                self._add_reprice_options(keys, lg.enter_after_calcprice, lg.price_delay)
+                self._add_reprice_options(keys, lg.enter_after_calcprice, lg.price_delay, requires_copy=lg.require_copy)
         self.add(keys)
         self._sm = sm
 
@@ -84,6 +85,7 @@ class HotkeysPage(Page):
                 logger.warning("Invalid reprice setting: %s", changes)
 
         self.enter_toggle.toggled.connect(lambda v: save(enter_after_calcprice=v))
+        self.copy_first_toggle.toggled.connect(lambda v: save(require_copy=v))
         self.delay.valueChanged.connect(lambda v: save(price_delay=round(v, 2)))
         self._update_confirm()
         note = Label(
@@ -127,20 +129,34 @@ class HotkeysPage(Page):
         self.clear_show_window.setVisible(bool(sm.settings.keys.show_window_key))  # type: ignore[attr-defined]
         self.add(panel)
 
-    def _add_reprice_options(self, panel: Panel, confirms: bool, delay: float) -> None:  # noqa: FBT001
-        """Add the reprice key's own options under it: confirm with Enter, and the paste delay.
+    def _add_reprice_options(self, panel: Panel, confirms: bool, delay: float, *, requires_copy: bool) -> None:  # noqa: FBT001
+        """Add the reprice key's own options under it: copy first, confirm with Enter, and the paste delay.
 
         Args:
             panel (Panel): The hotkeys panel.
             confirms (bool): Whether the reprice key also presses Enter.
             delay (float): Seconds to wait before pasting.
+            requires_copy (bool): Whether the reprice key waits for the copy key.
 
         Returns:
             None
 
         """
+        keys = self._sm.settings.keys
+        self.copy_first_toggle = Toggle(checked=requires_copy)
+        # These rows are indented: options of the reprice key.
+        self.copy_first_row = indent(
+            panel.add_row(
+                tr("Only reprice copied items"),
+                tr(
+                    "{reprice_key} does nothing until {copy_key} has read the item, so it can't lower the wrong item or skip its currency.",
+                    reprice_key=key_label(keys.calcprice_key),
+                    copy_key=key_label(keys.copyitem_key),
+                ),
+                self.copy_first_toggle,
+            )
+        )
         self.enter_toggle = Toggle(checked=confirms)
-        # Both rows are indented: options of the reprice key.
         self.confirm_row = indent(panel.add_row(tr("Reprice also confirms"), tr("Presses Enter after pasting, so you don't need the Confirm key."), self.enter_toggle))
         self.delay = QDoubleSpinBox()
         self.delay.setRange(0.1, 5.0)
@@ -197,6 +213,17 @@ class HotkeysPage(Page):
             self.clear_show_window.setVisible(bool(value))
         if field == "logic.enter_after_calcprice":
             self.enter_toggle.set_checked_quietly(bool(value))
+        if field == "logic.require_copy":
+            self.copy_first_toggle.set_checked_quietly(bool(value))
+        if field in {"keys.calcprice_key", "keys.copyitem_key"}:
+            keys = self._sm.settings.keys
+            self.copy_first_row.hint.setText(
+                tr(
+                    "{reprice_key} does nothing until {copy_key} has read the item, so it can't lower the wrong item or skip its currency.",
+                    reprice_key=key_label(keys.calcprice_key),
+                    copy_key=key_label(keys.copyitem_key),
+                )
+            )
         if field in {"logic.enter_after_calcprice", "keys.calcprice_key"}:
             self._update_confirm()
 

@@ -25,11 +25,13 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
     `about_page.py` (update check, links, GGG policy quotes; keep the quotes verbatim), `dev_mode.py`
     (developer mode panel and confirm dialog), `toast.py` (pop-up after F1/F3, quit summary), `snackbar.py`,
     `stats.py` (stat tiles), `fmt.py`.
-- `src/poemarcut/history.py` — every F3 reprice appended to `history.jsonl` (`History`, `Entry`, `Stats`, `week()`).
+- `src/poemarcut/history.py` — every F3 reprice appended to `history.jsonl` (`History`, `Entry` incl. the copied
+  `item_text` shown as a tooltip, `remove()`, `Stats`, `week()`). Rows are drawn by `ui/stats.py` (`draw_entry_row`, `RowHover`).
 - `src/poemarcut/keyboard.py` — pynput listener; `on_release` matches the key to a hotkey first (other keys
   return at once), then checks `focus.is_poe_game_window()` and dispatches on a single worker thread:
   F1 copy item (ctrl+c → parse price/currency), F2 right-click (open price dialog), F3 calc + paste new
-  price (+ optional enter; a second F3 within 0.6 s is ignored), F4 enter, F6 stop, F5 dev combo (opt-in),
+  price (+ optional enter; a second F3 within 0.6 s is ignored; with `LogicSettings.require_copy`, on by default, F3
+  sends nothing to the game until F1 copied the item), F4 enter, F6 stop, F5 dev combo (opt-in),
   show-window key (no focus gate, never touches the game). F3 uses one settings snapshot and cached prices
   (`currency.cached_prices`), never a download. Reports what happened to the GUI as `HotkeyEvent`s.
 - `src/poemarcut/hotkeys.py` — key parsing and `key_label` (one display name for keys everywhere); no Qt.
@@ -60,6 +62,8 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   `POEMARCUT_HOME` overrides it (tests set it in `conftest.py`); `write_text_atomic`.
 - `src/poemarcut/single_instance.py` — QLockFile + QLocalServer: a second launch asks the first to show
   itself and exits (two copies would mean two keyboard hooks and doubled actions).
+- `assets/make_icon.py` — draws `assets/icon.ico` and `assets/splash.png` (the splash must have no half-transparent
+  pixels: PyInstaller's Windows splash keys out magenta).
 - `src/poemarcut/sound.py` — optional click/error sounds (`assets/sounds`).
 - `src/poemarcut/startup.py` — start with Windows (HKCU Run key).
 - `src/poemarcut/constants.py` — PoE2 merchant-tab currency ids/names in dropdown order, PoE exe names.

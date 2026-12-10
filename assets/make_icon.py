@@ -106,8 +106,12 @@ def draw_icon(size: int) -> QImage:
     return img
 
 
-def draw_splash(size: int = 400) -> QImage:
-    """Draw the splash shown while the exe unpacks: the icon with a soft shadow.
+def draw_splash(size: int = 256) -> QImage:
+    """Draw the splash shown while the exe unpacks: the icon tile, with no half-transparent pixels.
+
+    PyInstaller's splash on Windows keys out magenta, so a pixel is either fully shown or fully hidden:
+    a soft shadow or an anti-aliased edge would come out magenta. Edge pixels at least half covered are
+    blended onto the tile's own dark bottom colour and made solid; the rest are hidden.
 
     Args:
         size (int): Width and height in pixels.
@@ -116,24 +120,26 @@ def draw_splash(size: int = 400) -> QImage:
         QImage: The splash image.
 
     """
-    img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    icon_size = int(size * 0.8)
-    off = (size - icon_size) / 2
-    for i in range(12, 0, -1):  # soft shadow under the tile
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 7))
-        grow = i * 1.6
-        p.drawRoundedRect(
-            QRectF(off - grow / 2, off + 6 - grow / 2, icon_size + grow, icon_size + grow),
-            icon_size * 0.24,
-            icon_size * 0.24,
-        )
-    p.drawImage(QPointF(off, off), draw_icon(icon_size))
-    p.end()
-    return img
+    src = draw_icon(size).convertToFormat(QImage.Format.Format_ARGB32)
+    out = QImage(size, size, QImage.Format.Format_ARGB32)
+    out.fill(Qt.GlobalColor.transparent)
+    base = TILE_BOTTOM
+    for y in range(size):
+        for x in range(size):
+            c = src.pixelColor(x, y)
+            a = c.alphaF()
+            if a < 0.5:  # noqa: PLR2004
+                continue
+            out.setPixelColor(
+                x,
+                y,
+                QColor(
+                    round(c.red() * a + base.red() * (1 - a)),
+                    round(c.green() * a + base.green() * (1 - a)),
+                    round(c.blue() * a + base.blue() * (1 - a)),
+                ),
+            )
+    return out
 
 
 def png_bytes(img: QImage) -> bytes:

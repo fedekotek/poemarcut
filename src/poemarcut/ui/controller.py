@@ -755,9 +755,23 @@ class Controller(QObject):
             league=self.prices.league,
             old_value=self._value(event.old_price, event.old_currency),
             new_value=self._value(event.new_price, event.new_currency),
+            item_text=event.item_text,
         )
         self.history.add(entry)
         self.history_changed.emit()
+
+    def remove_entry(self, entry: Entry) -> None:
+        """Delete one reprice from the history (e.g. a mistake) and refresh the lists and stats.
+
+        Args:
+            entry (Entry): The reprice.
+
+        Returns:
+            None
+
+        """
+        if self.history.remove(entry):
+            self.history_changed.emit()
 
     def times_lowered(self, event: HotkeyEvent) -> int:
         """Count how many times PoEMarcut has lowered this event's item in the current league.

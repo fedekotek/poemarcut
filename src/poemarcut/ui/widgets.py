@@ -258,18 +258,24 @@ class PointerTip(QWidget):
         self.hide()
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.text = ""
+        self.title: str | None = None
         self.below = True
         self.arrow_x = 0.0  # arrow tip, in tip coordinates
         self._font = font(12.5)
+        self._title_font = font(12.5, QFont.Weight.Medium)
+        self._body_font = font(12)
         self._text_rect = QRectF()
+        self._title_rect = QRectF()
 
-    def show_for(self, owner: QWidget, anchor: QRect, text: str) -> None:
+    def show_for(self, owner: QWidget, anchor: QRect, text: str, *, title: str | None = None, width: float | None = None) -> None:
         """Show `text` pointing at `anchor`.
 
         Args:
             owner (QWidget): Widget the anchor belongs to; the tip is shown in its window.
             anchor (QRect): What the tip explains, in `owner`'s coordinates.
             text (str): Tip text; wraps at a comfortable width.
+            title (str | None): A heading above the text, e.g. an item's name (the text is then a little smaller).
+            width (float | None): Widest the text may get before wrapping; defaults to `MAX_TEXT_W`.
 
         Returns:
             None
@@ -280,21 +286,31 @@ class PointerTip(QWidget):
             self.setParent(host)
         anchor = QRect(owner.mapTo(host, anchor.topLeft()), anchor.size())
         self.text = text
-        fm = QFontMetricsF(self._font)
-        bounds = fm.boundingRect(QRectF(0, 0, self.MAX_TEXT_W, 10_000), Qt.TextFlag.TextWordWrap, text)
-        w = round(bounds.width() + 2 * self.PAD_X) + 1
-        h = round(bounds.height() + 2 * self.PAD_Y + self.ARROW) + 1
+        self.title = title or None
+        max_w = width or self.MAX_TEXT_W
+        wrap = Qt.TextFlag.TextWordWrap
+        body_font = self._body_font if self.title else self._font
+        bounds = QFontMetricsF(body_font).boundingRect(QRectF(0, 0, max_w, 10_000), wrap, text) if text else QRectF()
+        head = QFontMetricsF(self._title_font).boundingRect(QRectF(0, 0, max_w, 10_000), wrap, self.title) if self.title else QRectF()
+        gap = 6.0 if self.title and text else 0.0
+        content_w = max(bounds.width(), head.width())
+        content_h = head.height() + gap + bounds.height()
+        w = round(content_w + 2 * self.PAD_X) + 1
+        h = round(content_h + 2 * self.PAD_Y + self.ARROW) + 1
         layout = host.layout()
         m = layout.contentsMargins() if layout is not None else None  # e.g. the window's shadow margin
         area = host.rect().adjusted(m.left(), m.top(), -m.right(), -m.bottom()) if m is not None else host.rect()
         area = area.adjusted(4, 4, -4, -4)
-        self.below = anchor.bottom() + self.GAP + h <= area.bottom()
+        room_below = area.bottom() - anchor.bottom() - self.GAP
+        room_above = anchor.top() - self.GAP - area.top()
+        self.below = room_below >= h or (room_above < h and room_below >= room_above)  # a tall tip goes where it fits best
         cx = anchor.center().x() + (anchor.width() % 2) / 2
         x = round(min(max(cx - w / 2, area.left() + 4), area.right() - 4 - w))
-        y = round(anchor.bottom() + 1 + self.GAP if self.below else anchor.top() - self.GAP - h)
+        y = round(anchor.bottom() + 1 + self.GAP if self.below else max(area.top(), anchor.top() - self.GAP - h))
         self.arrow_x = min(max(cx - x, self.RADIUS + self.ARROW), w - self.RADIUS - self.ARROW)
-        top = self.ARROW if self.below else 0.0
-        self._text_rect = QRectF(self.PAD_X, top + self.PAD_Y, bounds.width() + 1, bounds.height())
+        top = (self.ARROW if self.below else 0.0) + self.PAD_Y
+        self._title_rect = QRectF(self.PAD_X, top, head.width() + 1, head.height())
+        self._text_rect = QRectF(self.PAD_X, top + head.height() + gap, bounds.width() + 1, bounds.height())
         self.setGeometry(x, y, w, h)
         self.show()
         self.raise_()
@@ -341,9 +357,19 @@ class PointerTip(QWidget):
         p.fillPath(shape, self.FILL)
         p.setPen(QPen(self.BORDER, 1))
         p.drawPath(shape)
-        p.setFont(self._font)
-        p.setPen(theme.TIP_INK)
-        p.drawText(self._text_rect, int(Qt.TextFlag.TextWordWrap), self.text)
+        wrap = int(Qt.TextFlag.TextWordWrap)
+        if self.title:
+            p.setFont(self._title_font)
+            p.setPen(theme.TIP_INK)
+            p.drawText(self._title_rect, wrap, self.title)
+            body = QColor(theme.TIP_INK)
+            body.setAlpha(190)
+            p.setFont(self._body_font)
+            p.setPen(body)
+        else:
+            p.setFont(self._font)
+            p.setPen(theme.TIP_INK)
+        p.drawText(self._text_rect, wrap, self.text)
         p.end()
 
 
@@ -595,7 +621,7 @@ class Toggle(QAbstractButton):
         if not self.isEnabled():
             track.setAlpha(track.alpha() // 2)
         rrect(p, r, 8.5, track, HAIR if self._pos < 0.5 else None)  # noqa: PLR2004
-        knob_x = 2 + self._pos * 14
+        knob_x = 2 + self._pos * 16  # same 2 px gap at both ends of the 33 px track
         p.setPen(Qt.PenStyle.NoPen)
         if theme.LIFT.alpha():
             p.setBrush(theme.LIFT)

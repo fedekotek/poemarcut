@@ -264,3 +264,40 @@ class Item:
             droplevel=droplevel,
             note=note_obj,
         )
+
+
+TIP_MAX_LINES = 40  # longest item tooltip body, in lines
+
+
+def tooltip_parts(text: str | None) -> tuple[str | None, str]:
+    """Split copied item text into a tooltip title (name and base type) and body (the rest).
+
+    The game separates sections with a line of dashes. The "Item Class" and "Rarity" lines and the
+    price note are left out, since the window already shows the class, the name and the price.
+
+    Args:
+        text (str | None): Item text as ctrl+c copies it.
+
+    Returns:
+        tuple[str | None, str]: The title (None if there is none) and the body, sections split by a blank line.
+
+    """
+    if not text:
+        return None, ""
+    sections: list[list[str]] = [[]]
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if len(line) >= 4 and set(line) == {"-"}:  # noqa: PLR2004
+            sections.append([])
+        elif line:
+            sections[-1].append(line)
+    head = [ln for ln in sections[0] if not ln.startswith(("Item Class:", "Rarity:"))]
+    rest = [[ln for ln in sec if not ln.startswith("Note:")] for sec in sections[1:]]
+    body_lines: list[str] = []
+    for sec in (s for s in rest if s):
+        if body_lines:
+            body_lines.append("")
+        body_lines.extend(sec)
+    if len(body_lines) > TIP_MAX_LINES:
+        body_lines = [*body_lines[: TIP_MAX_LINES - 1], "…"]
+    return ("\n".join(head) or None), "\n".join(body_lines)

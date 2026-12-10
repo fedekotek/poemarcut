@@ -23,7 +23,13 @@ from poemarcut.ui import theme
 from poemarcut.ui.controller import RECENT_LIMIT, Controller
 from poemarcut.ui.fmt import MINUS, clock, fmt_age, short_name
 from poemarcut.ui.pages.base import Page
-from poemarcut.ui.stats import StatsRow, draw_reprice, draw_right_meta, overview_tiles
+from poemarcut.ui.stats import (
+    RowHit,
+    RowHover,
+    StatsRow,
+    draw_entry_row,
+    overview_tiles,
+)
 from poemarcut.ui.theme import AMBER, INK, INK2, INK3, LIVE, font, hline
 from poemarcut.ui.widgets import (
     CurrencyCombo,
@@ -108,7 +114,7 @@ class LadderView(QWidget):
         priced = [cid for cid in ladder if cid in prices.currencies]
         lowest = priced[-1] if priced else None
         theme.text(p, 16, 25, tr("Your currencies"), font(13, QFont.Weight.Medium), INK)
-        theme.text(p, w - 18, 25, tr("Listed at 1, {key} makes it", key=self.c.key("calcprice_key")), font(12), INK3, "r")
+        theme.text(p, w - 18, 25, tr("What {key} does to a price of 1", key=self.c.key("calcprice_key")), font(12), INK3, "r")
         hline(p, 16, w, self.HEAD_H)
         num_font = font(13.5, QFont.Weight.Medium, tnum=True)
         p.setFont(num_font)
@@ -174,6 +180,7 @@ class RecentView(QWidget):
         self._link = QRectF()
         self._guide_link = QRectF()  # "How to use", shown while the list is empty
         self._hover_link: str | None = None
+        self.rows = RowHover(self, self._row_at, controller.remove_entry)
         controller.event_received.connect(lambda _e: self._relayout())
         controller.history_changed.connect(self._relayout)
         controller.icons.icon_ready.connect(lambda _id: self.update())
@@ -201,8 +208,25 @@ class RecentView(QWidget):
         self.setFixedHeight(self.HEAD_H + max(1, len(self._lines())) * self.ROW_H + 8)
         self.update()
 
+    def _row_at(self, pos: QPointF) -> RowHit | None:
+        """Return the row under a point.
+
+        Args:
+            pos (QPointF): Point.
+
+        Returns:
+            RowHit | None: The row's box, what it shows and whether it can be removed.
+
+        """
+        lines = self._lines()
+        i = int((pos.y() - self.HEAD_H - 4) // self.ROW_H)
+        if not 0 <= i < len(lines) or pos.y() < self.HEAD_H:
+            return None
+        ev = lines[i]
+        return QRectF(0, self.HEAD_H + 4 + i * self.ROW_H, self.width(), self.ROW_H), ev, isinstance(ev, Entry)
+
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        """Show a hand over the "View all" link.
+        """Show a hand over the links and follow the mouse over the rows.
 
         Args:
             event (QMouseEvent | None): Mouse event.
@@ -213,6 +237,7 @@ class RecentView(QWidget):
         """
         if event is None:
             return
+        self.rows.move(event.position())
         hover = self._link_at(event.position())
         if hover != self._hover_link:
             self._hover_link = hover
@@ -236,7 +261,7 @@ class RecentView(QWidget):
         return None
 
     def leaveEvent(self, _event: object) -> None:  # noqa: N802
-        """Clear the link hover.
+        """Clear the link and row hover.
 
         Args:
             _event (object): Leave event.
@@ -245,13 +270,14 @@ class RecentView(QWidget):
             None
 
         """
+        self.rows.leave()
         if self._hover_link:
             self._hover_link = None
             self.unsetCursor()
             self.update()
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        """Open the History page or the guide from their links.
+        """Open the History page or the guide from their links, or remove a row with its remove button.
 
         Args:
             event (QMouseEvent | None): Mouse event.
@@ -261,6 +287,8 @@ class RecentView(QWidget):
 
         """
         if event is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.rows.press(event.position()):
             return
         link = self._link_at(event.position())
         if link == "history":
@@ -310,11 +338,24 @@ class RecentView(QWidget):
         now = time.time()
         copied_note = tr("copied \u00b7 now {open_key}, then {reprice_key}", open_key=self.c.key("rightclick_key"), reprice_key=self.c.key("calcprice_key"))
         for i, ev in enumerate(lines):
-            cy = self.HEAD_H + i * self.ROW_H + self.ROW_H / 2 + 4
+            top = self.HEAD_H + 4 + i * self.ROW_H
             when = fmt_age(now - ev.at) if ev.at else ""
-            left = draw_right_meta(p, w - 16, cy, ev.item_name, when, name_w=min(220.0, w * 0.3))
-            draw_reprice(p, self.c.icons, 16, cy, left, ev, copied_note=copied_note)
+            draw_entry_row(
+                p, self.c.icons, w, top, self.ROW_H, ev, when, removable=True, hovered=self.rows.part_for(ev), copied_note=copied_note
+            )
         p.end()
+
+    def hideEvent(self, _event: object) -> None:  # noqa: N802
+        """Hide the item tooltip with the page.
+
+        Args:
+            _event (object): Hide event.
+
+        Returns:
+            None
+
+        """
+        self.rows.leave()
 
 
 class UpdatedLabel(QWidget):

@@ -26,8 +26,11 @@ def fake_prices(values: dict[str, float] | None = None) -> currency.PriceData:
 
 
 class FakeGame:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, item_text: str, dialog_price: str) -> None:
-        """Patch the game-facing modules so key handling acts on this fake."""
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, item_text: str, dialog_price: str, *, require_copy: bool = False) -> None:
+        """Patch the game-facing modules so key handling acts on this fake.
+
+        "Only reprice copied items" is off here unless asked for, so tests can drive the reprice key on its own.
+        """
         self.item_text = item_text
         self.dialog_price = dialog_price
         self.dialog_open = False
@@ -53,12 +56,12 @@ class FakeGame:
 
         fake_settings = settings.PoEMSettings(
             keys=settings.KeySettings(),
-            logic=settings.LogicSettings(discount_percent=10, max_actual_discount=50, switch_currency_above=50),
+            logic=settings.LogicSettings(discount_percent=10, max_actual_discount=50, switch_currency_above=50, require_copy=require_copy),
             currency=settings.CurrencySettings(currencies=["divine", "chaos", "exalted"]),
             gui=settings.GuiSettings(),
         )
         monkeypatch.setattr(settings, "settings_manager", SimpleNamespace(settings=fake_settings))
-        keyboard._last_price, keyboard._last_type, keyboard._last_item_name = None, None, None
+        keyboard._last_price, keyboard._last_type, keyboard._last_item_name, keyboard._last_item_text = None, None, None, None
         self.events: list[keyboard.HotkeyEvent] = []
         monkeypatch.setattr(keyboard, "_event_callback", self.events.append)
 
@@ -312,3 +315,47 @@ def test_f3_clamps_to_the_price_floor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert game.arrows == []
     repriced = game.events[-1]
     assert (repriced.kind, repriced.new_price, repriced.new_currency) == ("repriced", 95, "exalted")
+
+
+def test_require_copy_is_on_by_default() -> None:
+    assert settings.LogicSettings().require_copy is True
+
+
+def test_with_require_copy_f3_does_nothing_until_f1(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 150 -> 135 row with no item or currency: F3 must not touch the game without a copy."""
+    game = FakeGame(monkeypatch, item_text="", dialog_price="150", require_copy=True)
+    game.dialog_open = True
+
+    keyboard.on_release(key=Key.f3)
+
+    assert (game.hotkeys, game.pasted, game.presses, game.clipboard_reads) == ([], [], [], 0)
+    assert [e.kind for e in game.events] == ["warning"]
+    assert game.events[0].message == "Press F1 on the item first, so F3 knows what it's lowering."
+
+
+def test_with_require_copy_f1_then_f3_reprices_and_keeps_the_item_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _item("100 chaos")
+    game = FakeGame(monkeypatch, item_text=text, dialog_price="100", require_copy=True)
+
+    keyboard.on_release(key=Key.f1)
+    game.dialog_open = True
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["90"]
+    copied, repriced = game.events[0], game.events[-1]
+    assert copied.kind == "copied"
+    assert repriced.kind == "repriced"
+    assert copied.item_text == repriced.item_text == text.strip()
+
+
+def test_a_second_f3_needs_a_new_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("100 chaos"), dialog_price="100", require_copy=True)
+    keyboard.on_release(key=Key.f1)
+    game.dialog_open = True
+    keyboard.on_release(key=Key.f3)
+    keyboard._last_reprice_done = None  # past the double-press guard
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["90"]
+    assert game.events[-1].kind == "warning"

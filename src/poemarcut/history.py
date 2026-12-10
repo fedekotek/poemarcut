@@ -79,6 +79,7 @@ class Entry:
         league: League whose prices were used.
         old_value: Old price in the league's primary currency (usually divines), if known.
         new_value: New price in the primary currency, if known.
+        item_text: The item's full text as F1 copied it, if known.
 
     """
 
@@ -92,6 +93,7 @@ class Entry:
     league: str = ""
     old_value: float | None = None
     new_value: float | None = None
+    item_text: str | None = None
 
     @property
     def kind(self) -> str:
@@ -151,6 +153,7 @@ class Entry:
                 league=str(data.get("league") or ""),
                 old_value=_finite(data.get("old_value")),
                 new_value=_finite(data.get("new_value")),
+                item_text=_text(data.get("item_text")),
             )
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return None
@@ -358,7 +361,26 @@ class History:
         try:
             paths.write_text_atomic(self.path, "".join(json.dumps(asdict(e)) + "\n" for e in self.entries))
         except OSError:
-            logger.exception("Could not compact the reprice history %s", self.path)
+            logger.exception("Could not save the reprice history %s", self.path)
+
+    def remove(self, entry: Entry) -> bool:
+        """Delete one reprice and save the rest.
+
+        Args:
+            entry (Entry): The reprice to delete (an entry from `entries`, or an equal one).
+
+        Returns:
+            bool: True if it was found and deleted.
+
+        """
+        index = next((i for i, e in enumerate(self.entries) if e is entry), None)
+        if index is None:
+            index = next((i for i, e in enumerate(self.entries) if e == entry), None)
+        if index is None:
+            return False
+        del self.entries[index]
+        self._rewrite()
+        return True
 
     def clear(self) -> None:
         """Delete the saved history.

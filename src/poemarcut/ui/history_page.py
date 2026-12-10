@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
-from PyQt6.QtGui import QFont, QPainter, QPaintEvent
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
+from PyQt6.QtGui import QFont, QMouseEvent, QPainter, QPaintEvent
 from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QSizePolicy, QWidget
 
 from poemarcut.history import STUCK_AFTER, STUCK_DAYS, Entry, day_label
@@ -18,8 +18,11 @@ from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import fmt_age, short_name
 from poemarcut.ui.pages import Page
 from poemarcut.ui.stats import (
+    RowHit,
+    RowHover,
     StatsRow,
     compact,
+    draw_entry_row,
     draw_reprice,
     draw_right_meta,
     history_tiles,
@@ -117,8 +120,79 @@ class HistoryList(QWidget):
         self.rows: list[Row] = []
         self.shown = 0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.hover = RowHover(self, self._row_at, controller.remove_entry)
         controller.icons.icon_ready.connect(lambda _id: self.update())
         self.rebuild()
+
+    def _row_at(self, pos: QPointF) -> RowHit | None:
+        """Return the reprice row under a point.
+
+        Args:
+            pos (QPointF): Point.
+
+        Returns:
+            RowHit | None: The row's box, its reprice and True (every row can be removed); None over a day header.
+
+        """
+        if not self.rows:
+            return None
+        i = bisect.bisect_right(self._tops, pos.y()) - 1
+        if i < 0:
+            return None
+        row = self.rows[i]
+        if row.entry is None or pos.y() > row.top + row.height:
+            return None
+        return QRectF(0, row.top, self.width(), row.height), row.entry, True
+
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Follow the mouse over the rows.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None:
+            self.hover.move(event.position())
+
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        """Remove a row with its remove button.
+
+        Args:
+            event (QMouseEvent | None): Mouse event.
+
+        Returns:
+            None
+
+        """
+        if event is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.hover.press(event.position())
+
+    def leaveEvent(self, _event: object) -> None:  # noqa: N802
+        """Clear the row hover.
+
+        Args:
+            _event (object): Leave event.
+
+        Returns:
+            None
+
+        """
+        self.hover.leave()
+
+    def hideEvent(self, _event: object) -> None:  # noqa: N802
+        """Hide the item tooltip with the page.
+
+        Args:
+            _event (object): Hide event.
+
+        Returns:
+            None
+
+        """
+        self.hover.leave()
 
     def set_query(self, text: str) -> None:
         """Filter by search text.
@@ -201,10 +275,8 @@ class HistoryList(QWidget):
             e = row.entry
             if e is None:
                 continue
-            cy = row.top + row.height / 2
-            theme.text(p, 16, cy + 4.5, datetime.fromtimestamp(e.at).strftime("%H:%M"), font(12, tnum=True), INK3)  # noqa: DTZ006
-            left = draw_right_meta(p, w - 16, cy, e.item_name, "", name_w=min(260.0, w * 0.34))
-            draw_reprice(p, self.c.icons, 64, cy, left, e)
+            when = datetime.fromtimestamp(e.at).strftime("%H:%M")  # noqa: DTZ006
+            draw_entry_row(p, self.c.icons, w, row.top, row.height, e, when, removable=True, hovered=self.hover.part_for(e))
         p.end()
 
 

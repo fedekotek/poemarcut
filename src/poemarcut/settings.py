@@ -230,6 +230,10 @@ class LogicSettings(PricingSettings):
         default=True,
         description="Press Enter after pasting the new price, so F3 also confirms it",
     )
+    require_copy: bool = Field(
+        default=True,
+        description="F3 does nothing until F1 has copied the item, so it can't lower an unknown item or currency",
+    )
     price_delay: float = Field(
         default=0.2,
         ge=0.1,
@@ -594,7 +598,7 @@ def with_league_profiles(old: PoEMSettings, new: PoEMSettings) -> tuple[PoEMSett
 # - gui.position, size, start_with_windows, start_minimized, guide_seen: this PC's screen and start-up.
 # - gui.theme, accent, language: how this person likes the window to look and read.
 SHARED_FIELDS: dict[str, tuple[str, ...]] = {
-    "logic": (*PRICING_FIELDS, "enter_after_calcprice"),
+    "logic": (*PRICING_FIELDS, "enter_after_calcprice", "require_copy"),
     "currency": ("currencies",),
     "keys": tuple(KeySettings.model_fields),
     "gui": ("always_on_top", "minimize_to_tray", "show_toast", "sounds"),
