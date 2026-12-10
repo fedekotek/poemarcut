@@ -73,17 +73,17 @@ RESIZE_BAND = 8
 MIN_SIZE = QSize(780, 560)
 PAGES = (
     ("overview", "Overview"),
-    ("guide", "Guide"),
     ("history", "History"),
     ("pricing", "Pricing"),
     ("currencies", "Currencies"),
     ("hotkeys", "Hotkeys"),
-    ("window", "Window"),
+    ("general", "General"),
     ("appearance", "Appearance"),
+    ("guide", "Guide"),
     ("about", "About"),
 )
-SETTINGS_FROM = 3  # first page under the "Settings" label
-ABOUT_INDEX = 8  # set apart at the end of the list
+SETTINGS_FROM = 2  # first page under the "Settings" label
+HELP_FROM = 7  # Guide and About, set apart at the end of the list
 
 
 def _grain() -> QPixmap:
@@ -182,9 +182,12 @@ def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None
         for dx in (0, 8):
             for dy in (0, 8):
                 p.drawRoundedRect(QRectF(x + dx, y + dy, 6, 6), 1.5, 1.5)
-    elif kind == "window":
-        p.drawRoundedRect(QRectF(x, y + 1, 14, 12), 2, 2)
-        p.drawLine(QPointF(x, y + 4.5), QPointF(x + 14, y + 4.5))
+    elif kind == "general":  # three sliders
+        for row, knob in ((2.5, 9.5), (7, 4.5), (11.5, 8)):
+            p.drawLine(QPointF(x, y + row), QPointF(x + 14, y + row))
+            p.setBrush(QBrush(c))
+            p.drawEllipse(QPointF(x + knob, y + row), 2, 2)
+            p.setBrush(Qt.BrushStyle.NoBrush)
     elif kind == "history":
         p.drawEllipse(QPointF(x + 7, y + 7), 6.5, 6.5)
         p.drawLine(QPointF(x + 7, y + 3.5), QPointF(x + 7, y + 7))
@@ -385,7 +388,7 @@ class Sidebar(QWidget):
         for i in range(len(PAGES)):
             if i == SETTINGS_FROM:
                 y += 30  # "Settings" label
-            elif i == ABOUT_INDEX:
+            elif i == HELP_FROM:
                 y += 10
             rects.append(QRectF(10, y, SIDEBAR_W - 20, self.ITEM_H))
             y += self.ITEM_H + self.ITEM_GAP
@@ -643,15 +646,15 @@ class MainWindow(QWidget):
         self.hotkeys = HotkeysPage(controller)
         self.window_page = WindowPage(controller)
         self.appearance = AppearancePage(controller)
-        self.pages = [
+        self.pages = [  # same order as PAGES
             self.overview,
-            self.guide,
             self.history,
             self.pricing,
             self.currencies,
             self.hotkeys,
             self.window_page,
             self.appearance,
+            self.guide,
             self.about,
         ]
         for page in self.pages:

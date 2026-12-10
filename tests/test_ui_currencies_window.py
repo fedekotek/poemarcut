@@ -97,12 +97,12 @@ def test_window_hints_match_behaviour(window: MainWindow, monkeypatch: pytest.Mo
     monkeypatch.setattr(pages.startup, "is_supported", lambda: True)
     page = pages.WindowPage(window.c)
 
-    assert "\u00d7 always quits" in page.rows["minimize_to_tray"].hint.text()
+    assert "\u00d7 still quits" in page.rows["minimize_to_tray"].hint.text()
     assert "tray" in page.rows["start_with_windows"].hint.text()
     assert page.autostart.isEnabled()
     toast = page.rows["show_toast"]
-    assert toast.label.text() == "Pop-ups for copies and new prices"
-    assert "Problems always show" in toast.hint.text()
+    assert toast.label.text() == "Pop-ups"
+    assert "Problems pop up even with this off" in toast.hint.text()
 
 
 def test_start_with_windows_is_off_elsewhere(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:

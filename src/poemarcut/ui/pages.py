@@ -110,6 +110,23 @@ class Page(QScrollArea):
         self.body.addWidget(widget, stretch)
         return widget
 
+    def section(self, title: str) -> Label:
+        """Add a small heading that starts a group of panels.
+
+        Args:
+            title (str): Heading text.
+
+        Returns:
+            Label: The heading.
+
+        """
+        if self.body.count() > 2:  # not right under the page title
+            self.body.addSpacing(10)
+        label = Label(title, size=12, color=INK3, weight=QFont.Weight.Medium)
+        label.setContentsMargins(4, 0, 4, 0)
+        self.body.addWidget(label)
+        return label
+
     def finish(self) -> None:
         """Push content to the top.
 
@@ -785,6 +802,7 @@ class PricingPage(Page):
         sm = controller.settings_manager
         lg = sm.settings.logic
 
+        self.section("Cut")
         cut = Panel()
         self.discount = spin_box(lg.discount_percent, 1, 99, " %")
         self.switch_above = spin_box(lg.switch_currency_above, 1, 99, " %")
@@ -793,8 +811,15 @@ class PricingPage(Page):
         self.switch_row = cut.add_row("Switch currency above", "", self.switch_above)
         self.max_row = cut.add_row("Largest cut", "", self.max_cut)
         self._limit_ranges()
+        self.add(cut)
+        endings = Panel()
+        self.endings = Segmented([("exact", "Exact"), ("charm", "Ends in 9"), ("round", "Round")], lg.price_endings)
+        self.endings_row = endings.add_row("Price endings", ending_hint(lg.price_endings, lg.discount_percent), self.endings)
+        self.add(endings)
+        self.section("Limits")
+        limits = Panel()
         self.min_toggle = Toggle(checked=lg.minimum_discount is not None)
-        cut.add_row("Minimum discount", "Always take off at least a set amount, even past the largest cut.", self.min_toggle)
+        limits.add_row("Minimum cut", "Always take off at least a set amount, even past the largest cut.", self.min_toggle)
         self.min_amount = spin_box(lg.minimum_discount or 1, 1, 100000)
         self.min_currency = CurrencyCombo(controller.icons, merchant_currency_ids(), lg.minimum_discount_currency)
         self.min_currency.setMinimumWidth(170)
@@ -804,18 +829,13 @@ class PricingPage(Page):
         mlay.setSpacing(8)
         mlay.addWidget(self.min_amount)
         mlay.addWidget(self.min_currency)
-        self.min_row = cut.add_row("Take off at least", "", min_controls)
+        self.min_row = limits.add_row("Take off at least", "", min_controls)
         self.min_row.hint.setVisible(True)
         min_layout = self.min_row.layout()
         if min_layout is not None:
             min_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
-        self._add_floor_rows(cut, lg.price_floor, lg.price_floor_currency)
-        self.add(cut)
-
-        endings = Panel()
-        self.endings = Segmented([("exact", "Exact"), ("charm", "Ends in 9"), ("round", "Round")], lg.price_endings)
-        self.endings_row = endings.add_row("Price endings", ending_hint(lg.price_endings, lg.discount_percent), self.endings)
-        self.add(endings)
+        self._add_floor_rows(limits, lg.price_floor, lg.price_floor_currency)
+        self.add(limits)
         self.finish()
 
         def save(**changes: object) -> None:
@@ -902,7 +922,7 @@ class PricingPage(Page):
 
         """
         self.floor_toggle = Toggle(checked=floor is not None)
-        panel.add_row("Price floor", "Never lower a price past a set value, even for the minimum discount.", self.floor_toggle)
+        panel.add_row("Price floor", "Never lower a price past a set value, not even for the minimum cut.", self.floor_toggle)
         self.floor_amount = spin_box(floor or DEFAULT_FLOOR, 1, 100000)
         self.floor_currency = CurrencyCombo(self.c.icons, merchant_currency_ids(), floor_currency)
         self.floor_currency.setMinimumWidth(170)
@@ -1209,6 +1229,7 @@ class CurrenciesPage(Page):
         self.c = controller
         sm = controller.settings_manager
 
+        self.section("League")
         league = Panel()
         self.league_combo = ChevronCombo()
         self.league_combo.setFont(font(13))
@@ -1231,6 +1252,7 @@ class CurrenciesPage(Page):
         )
         self.league_panel = self.add(league)
 
+        self.section("Your currencies")
         self.list_view = self.add(CurrencyListView(controller, self._remove))
 
         adder = Panel()
@@ -1403,6 +1425,7 @@ HOTKEYS = (
     ("enter_key", "Confirm", ""),  # hint set by HotkeysPage._update_confirm
     ("stop_key", "Pause hotkeys", "Turns the hotkeys off. Switch them back on at the bottom of the sidebar."),
 )
+APP_KEYS = frozenset({"stop_key"})  # PoEMarcut's own keys, shown apart from the ones that act in the game
 
 
 HOTKEYS_SUBTITLE = (
@@ -1431,13 +1454,15 @@ class HotkeysPage(Page):
         self.header.addWidget(self.guide_button, 0, Qt.AlignmentFlag.AlignTop)
         sm = controller.settings_manager
         lg = sm.settings.logic
+        self.section("In the game")
         keys = Panel()
+        app_keys = Panel()
         self.fields: dict[str, HotkeyField] = {}
         self.rows: dict[str, SettingRow] = {}
         for name, label, hint in HOTKEYS:
             field = HotkeyField(getattr(sm.settings.keys, name))
             field.captured.connect(lambda value, n=name: self._save(sm, n, value))
-            self.rows[name] = keys.add_row(label, hint, field)
+            self.rows[name] = (app_keys if name in APP_KEYS else keys).add_row(label, hint, field)
             self.fields[name] = field
             if name == "calcprice_key":
                 self._add_reprice_options(keys, lg.enter_after_calcprice, lg.price_delay)
@@ -1461,25 +1486,26 @@ class HotkeysPage(Page):
         note.setWordWrap(True)
         note.setContentsMargins(4, 0, 4, 0)
         self.add(note)
-        self.body.addSpacing(8)
-        self._add_show_window_key(sm)
+        self.section("PoEMarcut")
+        self._add_show_window_key(sm, app_keys)
+        self.section("At your own risk")
         self.dev = DevModePanel(controller, lambda value: self._save(sm, "combo_key", value))
         self.fields["combo_key"] = self.dev.key_field  # clash checks and outside changes, like the other keys
         self.add(self.dev)
         self.finish()
         sm.settings_changed.connect(self._on_setting)
 
-    def _add_show_window_key(self, sm: object) -> None:
-        """Add the show window key: an app key, not a game key, so it gets its own panel and works anywhere.
+    def _add_show_window_key(self, sm: object, panel: Panel) -> None:
+        """Add the show window key to the app keys: it doesn't touch the game, so it works anywhere.
 
         Args:
             sm (object): Settings manager.
+            panel (Panel): The panel with PoEMarcut's own keys.
 
         Returns:
             None
 
         """
-        panel = Panel()
         field = HotkeyField(sm.settings.keys.show_window_key)  # type: ignore[attr-defined]
         field.captured.connect(lambda value: self._save(sm, "show_window_key", value))
         self.clear_show_window = button("Clear", on_click=lambda: self._save(sm, "show_window_key", ""))
@@ -1498,7 +1524,6 @@ class HotkeysPage(Page):
         self.fields["show_window_key"] = field
         self.clear_show_window.setVisible(bool(sm.settings.keys.show_window_key))  # type: ignore[attr-defined]
         self.add(panel)
-        self.body.addSpacing(8)
 
     def _add_reprice_options(self, panel: Panel, confirms: bool, delay: float) -> None:  # noqa: FBT001
         """Add the reprice key's own options under it: confirm with Enter, and the paste delay.
@@ -1607,7 +1632,7 @@ class HotkeysPage(Page):
 
 
 class WindowPage(Page):
-    """Window behaviour and app info."""
+    """General app behaviour: start-up, the window, feedback and the settings file."""
 
     def __init__(self, controller: Controller) -> None:
         """Create the page.
@@ -1619,51 +1644,59 @@ class WindowPage(Page):
             None
 
         """
-        super().__init__("Window", "How PoEMarcut behaves on your desktop.")
+        super().__init__("General", "How PoEMarcut starts, sits on your desktop and lets you know what happened.")
         self.c = controller
         sm = controller.settings_manager
         g = sm.settings.gui
-        behaviour = Panel()
         self.on_top = Toggle(checked=g.always_on_top)
         self.to_tray = Toggle(checked=g.minimize_to_tray)
         self.start_min = Toggle(checked=g.start_minimized)
         self.autostart = Toggle(checked=g.start_with_windows)
         self.toast = Toggle(checked=g.show_toast)
         self.rows: dict[str, SettingRow] = {}
-        self.rows["always_on_top"] = behaviour.add_row(
-            "Always on top",
-            "Keep this window above other windows. Over the game it only shows in windowed or borderless mode.",
-            self.on_top,
-        )
-        self.rows["minimize_to_tray"] = behaviour.add_row(
-            "Minimize to tray",
-            "The \u2013 button hides PoEMarcut in the system tray instead of the taskbar. "
-            "Click the tray icon to bring it back. \u00d7 always quits.",
-            self.to_tray,
-        )
-        self.rows["start_minimized"] = behaviour.add_row(
-            "Start minimized",
-            "Open hidden in the tray, with hotkeys on. Click the tray icon to show the window.",
-            self.start_min,
-        )
-        auto_hint = "Open PoEMarcut hidden in the tray, with hotkeys on, when you sign in to Windows."
+        auto_hint = "Open PoEMarcut in the tray, hotkeys on, when you sign in to Windows."
         if not startup.is_supported():
             auto_hint = "Only available on Windows."
             self.autostart.setEnabled(False)
-        self.rows["start_with_windows"] = behaviour.add_row("Start with Windows", auto_hint, self.autostart)
-        self.rows["show_toast"] = behaviour.add_row(
-            "Pop-ups for copies and new prices",
-            "Show what was copied and the new price near the cursor for a moment. Problems always show, even with this off.",
+        self.sounds = Toggle(checked=g.sounds)
+
+        self.section("Start-up")
+        start = Panel()
+        self.rows["start_with_windows"] = start.add_row("Start with Windows", auto_hint, self.autostart)
+        self.rows["start_minimized"] = start.add_row(
+            "Start in the tray",
+            "Open hidden, with hotkeys on. Click the tray icon when you want the window.",
+            self.start_min,
+        )
+        self.add(start)
+
+        self.section("Window")
+        window = Panel()
+        self.rows["always_on_top"] = window.add_row(
+            "Always on top",
+            "Keep this window above the others. Over the game this only works in windowed or borderless mode.",
+            self.on_top,
+        )
+        self.rows["minimize_to_tray"] = window.add_row(
+            "Minimize to tray",
+            "The \u2013 button tucks PoEMarcut into the tray instead of the taskbar. \u00d7 still quits.",
+            self.to_tray,
+        )
+        self.add(window)
+
+        self.section("Feedback")
+        feedback = Panel()
+        self.rows["show_toast"] = feedback.add_row(
+            "Pop-ups",
+            "A small note by the cursor after each copy and new price. Problems pop up even with this off.",
             self.toast,
         )
-        self.sounds = Toggle(checked=g.sounds)
-        self.rows["sounds"] = behaviour.add_row(
+        self.rows["sounds"] = feedback.add_row(
             "Sounds",
-            "A soft click after each copy and reprice, and a low tone when something goes wrong. "
-            "Handy when the pop-up can't show over the game.",
+            "A soft click when a key worked and a low tone when it didn't. Useful in fullscreen, where pop-ups can't show.",
             self.sounds,
         )
-        self.add(behaviour)
+        self.add(feedback)
         self._add_settings_file()
         self.finish()
 
@@ -1736,6 +1769,7 @@ class WindowPage(Page):
             None
 
         """
+        self.section("Settings file")
         panel = Panel()
         self.export_button = button("Export…", on_click=self._export_settings)
         self.export_button.setToolTip("Save your settings to a file")
@@ -1748,9 +1782,9 @@ class WindowPage(Page):
         lay.addWidget(self.export_button)
         lay.addWidget(self.import_button)
         self.rows["settings_file"] = panel.add_row(
-            "Settings file",
-            "Export your pricing, currency list, hotkeys and window choices to share with a friend, or import theirs. "
-            "Your league, delays, start-up and developer mode aren't included.",
+            "Share with a friend",
+            "Save your pricing, currencies, hotkeys and window choices to a file, or load someone else's. "
+            "League, delays, start-up and developer mode stay as they are.",
             controls,
         )
         self.add(panel)
