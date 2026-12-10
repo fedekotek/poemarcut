@@ -1,0 +1,149 @@
+"""Tests for currency switching in the price dialog driven by `keyboard.on_release`.
+
+A small fake of the game is used: ctrl+c copies the hovered item's text (or the selected
+price text once the price dialog is open), right-click opens the dialog, and up/down
+arrow presses move the currency dropdown.
+"""
+
+from collections.abc import Iterator
+from types import SimpleNamespace
+
+import pytest
+from pynput.keyboard import Key
+
+from poemarcut import constants, keyboard, settings
+
+# Fake PoE2 exchange: 1 divine = 30 chaos, 1 chaos = 8 exalted.
+_VALUE_IN_EXALTED = {"divine": 240.0, "chaos": 8.0, "exalted": 1.0}
+
+
+class FakeGame:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, item_text: str, dialog_price: str) -> None:
+        """Patch the game-facing modules so key handling acts on this fake."""
+        self.item_text = item_text
+        self.dialog_price = dialog_price
+        self.dialog_open = False
+        self.clipboard = ""
+        self.pasted: list[str] = []
+        self.arrows: list[str] = []
+
+        monkeypatch.setattr(keyboard, "is_poe_game_window", lambda: True)
+        monkeypatch.setattr(keyboard, "pydirectinput", None)
+        monkeypatch.setattr(keyboard.time, "sleep", lambda _s: None)
+        monkeypatch.setattr(keyboard.pyperclip, "copy", self._copy)
+        monkeypatch.setattr(keyboard.pyperclip, "paste", lambda: self.clipboard)
+        monkeypatch.setattr(keyboard.pyautogui, "hotkey", self._hotkey)
+        monkeypatch.setattr(keyboard.pyautogui, "rightClick", self._right_click)
+        monkeypatch.setattr(keyboard.pyautogui, "press", self._press)
+        monkeypatch.setattr(keyboard.pyautogui, "write", lambda *_a, **_k: None)
+        monkeypatch.setattr(keyboard.currency, "get_exchange_rate", self._rate)
+
+        fake_settings = settings.PoEMSettings(
+            keys=settings.KeySettings(),
+            logic=settings.LogicSettings(discount_percent=10, max_actual_discount=50),
+            currency=settings.CurrencySettings(
+                active_game=2,
+                poe2currencies={"divine": 1, "chaos": 30, "exalted": 240},
+            ),
+            gui=settings.GuiSettings(),
+        )
+        monkeypatch.setattr(settings, "settings_manager", SimpleNamespace(settings=fake_settings))
+        keyboard._last_price, keyboard._last_type = None, None
+
+    def _copy(self, text: str) -> None:
+        self.clipboard = text
+
+    def _hotkey(self, *keys: str) -> None:
+        if keys == ("ctrl", "c"):
+            self.clipboard = self.dialog_price if self.dialog_open else self.item_text
+        elif keys == ("ctrl", "v"):
+            self.pasted.append(self.clipboard)
+
+    def _right_click(self) -> None:
+        self.dialog_open = True
+
+    def _press(self, key: str) -> None:
+        if key in {"up", "down"}:
+            self.arrows.append(key)
+
+    @staticmethod
+    def _rate(*, from_currency: str, to_currency: str, **_kwargs: object) -> float:
+        return _VALUE_IN_EXALTED[from_currency] / _VALUE_IN_EXALTED[to_currency]
+
+
+def _item(price: str) -> str:
+    return f"Item Class: Helmets\nRarity: Rare\nHate Corona\nAncestral Tiara\n--------\nNote: ~price {price}\n"
+
+
+def _expected_arrows(from_currency: str, to_currency: str) -> list[str]:
+    order = list(constants.POE2_MERCHANT_CURRENCY_PREFIXES)
+    diff = order.index(to_currency) - order.index(from_currency)
+    return ["down"] * diff if diff > 0 else ["up"] * -diff
+
+
+@pytest.fixture(autouse=True)
+def _reset_state() -> Iterator[None]:
+    yield
+    keyboard._last_price, keyboard._last_type = None, None
+
+
+def test_f2_f3_converts_divine_to_chaos(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("1 divine"), dialog_price="1")
+
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["27"]  # 1 divine = 30 chaos, minus 10%
+    assert game.arrows == _expected_arrows("divine", "chaos")
+
+
+def test_f2_f3_converts_chaos_to_exalted(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("1 chaos"), dialog_price="1")
+
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["7"]  # 1 chaos = 8 exalted, minus at least 10%
+    assert game.arrows == _expected_arrows("chaos", "exalted")
+
+
+def test_f2_f3_at_lowest_currency_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: 1 exalted used to become a 'divine to chaos' conversion and select Greater Exalted."""
+    game = FakeGame(monkeypatch, item_text=_item("1 exalted"), dialog_price="1")
+
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == []
+    assert game.arrows == []
+
+
+def test_unknown_currency_never_switches_dropdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: with an unknown currency the highest one was assumed, moving the dropdown wrongly."""
+    game = FakeGame(monkeypatch, item_text="", dialog_price="1")
+    game.dialog_open = True  # price dialog opened with the mouse, so the item was never copied
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == []
+    assert game.arrows == []
+
+
+def test_unknown_currency_still_discounts_within_currency(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text="", dialog_price="20")
+    game.dialog_open = True
+
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["18"]
+    assert game.arrows == []
+
+
+def test_failed_item_copy_does_not_reuse_stale_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text="", dialog_price="1")
+    game.clipboard = _item("1 divine")  # left over from an earlier copy of another item
+
+    keyboard.on_release(key=Key.f2)
+
+    assert keyboard._last_price is None
+    assert keyboard._last_type is None

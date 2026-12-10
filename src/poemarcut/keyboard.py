@@ -240,6 +240,56 @@ def stop_listener() -> None:
     _listener_manager.stop()
 
 
+def _wait_for_clipboard(timeout: float = 0.5, poll_interval: float = 0.02) -> str:
+    """Wait for the clipboard to contain text, up to `timeout` seconds.
+
+    Args:
+        timeout (float): Maximum number of seconds to wait.
+        poll_interval (float): Seconds to sleep between clipboard reads.
+
+    Returns:
+        str: The clipboard text, or an empty string if nothing arrived in time.
+
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        text = pyperclip.paste()
+        if text or time.monotonic() >= deadline:
+            return text or ""
+        time.sleep(poll_interval)
+
+
+def _copy_hovered_item_price() -> tuple[int | None, str | None]:
+    """Copy the hovered item's text and extract its listed price and currency type.
+
+    The clipboard is cleared first so a failed copy can't be mistaken for the
+    text of a previously copied item.
+
+    Returns:
+        tuple[int | None, str | None]: The (price, currency type) from the item's note,
+        or (None, None) if they could not be extracted.
+
+    """
+    pyperclip.copy("")
+    # Former "advanced item copy" ctrl+alt+c is now standard on ctrl+c on both PoE1 and PoE2.
+    # Send ctrl+c to copy hovered item text to clipboard
+    pyautogui.hotkey("ctrl", "c")
+    text = _wait_for_clipboard()
+
+    item = Item.from_text(text=text) if text else None
+    if item is not None and item.note is not None and item.note.price is not None and item.note.currency:
+        logger.info(
+            "Extracted price '%s' and currency '%s' from hovered item '%s'.",
+            item.note.price,
+            item.note.currency,
+            item.name,
+        )
+        return item.note.price, item.note.currency
+
+    logger.warning("Failed to extract price and currency type from hovered item. Clipboard text was: %s", text)
+    return None, None
+
+
 def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
     key: Key | KeyCode | None,
 ) -> bool:
@@ -324,25 +374,7 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
             and binding_matches(event_key=key, binding=copyitem_key)
         ):
             logger.info("Attempting to extract price and currency type from hovered item.")
-            # Former "advanced item copy" ctrl+alt+c is now standard on ctrl+c on both PoE1 and PoE2.
-            # Send ctrl+c to copy hovered item text to clipboard
-            pyautogui.hotkey("ctrl", "c")
-
-            item = Item.from_text(text=pyperclip.paste())
-            if item is not None and item.note is not None:
-                logger.info(
-                    "Extracted price '%s' and currency '%s' from hovered item '%s'.",
-                    item.note.price,
-                    item.note.currency,
-                    item.name,
-                )
-                price, cur_type = item.note.price, item.note.currency
-            else:
-                logger.warning(
-                    "Failed to extract price and currency type from hovered item. Clipboard text was: %s",
-                    pyperclip.paste(),
-                )
-                price, cur_type = None, None
+            price, cur_type = _copy_hovered_item_price()
             with _state_lock:
                 _last_price, _last_type = price, cur_type
 
@@ -351,6 +383,13 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
             and isinstance(key, (Key, KeyCode))
             and binding_matches(event_key=key, binding=rightclick_key)
         ):
+            # Capture the item's current price and currency before opening the dialog, so calcprice
+            # knows which currency the dropdown starts on (needed to pick the right next currency).
+            logger.info("Attempting to extract price and currency type from hovered item.")
+            price, cur_type = _copy_hovered_item_price()
+            with _state_lock:
+                _last_price, _last_type = price, cur_type
+
             logger.info("Attempting to open price dialog with right click.")
             # Right click to open price dialog
             # prefer to use pydirectinput because pyautogui.rightclick doesn't work properly in the game
@@ -398,13 +437,9 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
                     logger.error("Parsed price is less than 1 (%d). Aborting price calculation.", copied_price)
                     return True  # do nothing if current price is less than 1
 
-                # If we don't know the currency type and assume_highest is enabled,
-                # use the highest configured currency.
-                minimum_discount = settings_manager.settings.logic.minimum_discount
-                minimum_discount_currency = settings_manager.settings.logic.minimum_discount_currency
-                if not last_cur_type and settings_manager.settings.currency.assume_highest_currency:
-                    last_price = copied_price
-                    last_cur_type = currencies[0] if currencies else None
+                # If the currency type is unknown, it is never guessed: the dropdown is moved with arrow
+                # keys relative to the current currency, so a wrong guess selects the wrong currency.
+                # Unknown-currency prices are only discounted within the same currency.
 
                 # Compute integer discounted price and observed percent after integer rounding.
                 discounted_price_candidate, actual_discount = compute_discounted_price_and_actual(
@@ -485,6 +520,12 @@ def on_release(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         discounted_price_candidate = converted_price
                         actual_discount = converted_actual
                         next_cur_type = converted_currency
+                    elif copied_price == 1 and last_cur_type is None:
+                        logger.warning(
+                            "Price is 1 but the item's currency is unknown, so it can't be converted to the next currency. "
+                            "Open the price dialog with the right-click hotkey (not the mouse), or press the copy item hotkey first.",
+                        )
+                        return True
                     elif copied_price == 1:
                         logger.info(
                             "Price is 1 %s, but cannot convert to next currency. Either currency type is unknown, not in the list of convertible currencies, or is the final currency.",

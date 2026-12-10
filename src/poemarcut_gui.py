@@ -675,20 +675,6 @@ class PoEMarcutGUI(QMainWindow):
         currency_settings_header.setStyleSheet(poe_header_style)
         middle_layout.addWidget(currency_settings_header)
 
-        # assume highest currency field
-        ahc_row_layout: QHBoxLayout = QHBoxLayout()
-        ahc_setting_label: QLabel = QLabel("Assume highest")
-        ahc_field_info = currency_settings.__class__.model_fields["assume_highest_currency"]
-        ahc_setting_label.setToolTip(ahc_field_info.description or "")
-        ahc_row_layout.addWidget(ahc_setting_label, stretch=1)
-        self.assume_highest_currency_cb: QCheckBox = QCheckBox("")
-        self.assume_highest_currency_cb.setChecked(currency_settings.assume_highest_currency)
-        self.assume_highest_currency_cb.stateChanged.connect(
-            partial(self.process_qcb, "Currency", "assume_highest_currency", self.assume_highest_currency_cb)
-        )
-        ahc_row_layout.addWidget(self.assume_highest_currency_cb, stretch=1)
-        middle_layout.addLayout(ahc_row_layout)
-
         # poe1currencies field
         p1c_list_layout: QVBoxLayout = QVBoxLayout()
         p1c_setting_label: QLabel = QLabel("PoE1 currencies")
@@ -1301,10 +1287,7 @@ class PoEMarcutGUI(QMainWindow):
             None
 
         """
-        if setting == "assume_highest_currency":
-            with QSignalBlocker(self.assume_highest_currency_cb):
-                self.assume_highest_currency_cb.setChecked(bool(value))
-        elif setting == "poe1currencies":
+        if setting == "poe1currencies":
             with QSignalBlocker(self.p1c_list_widget):
                 val = value or []
                 items = list(val) if isinstance(val, Iterable) else []

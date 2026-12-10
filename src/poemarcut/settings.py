@@ -43,7 +43,8 @@ class KeySettings(BaseModel):
         description="Copies the ctrl+atl+c text of the hovered item in the stash/market tab, including the price and currency type",
     )
     rightclick_key: str = Field(
-        default="f2", description="'right-click' opens the item price dialog in market/stash tabs"
+        default="f2",
+        description="Copies the hovered item's price and currency, then 'right-click' opens the item price dialog in market/stash tabs",
     )
     calcprice_key: str = Field(
         default="f3",
@@ -157,10 +158,6 @@ class CurrencySettings(BaseModel):
     poe2currencies: dict[str, int] = Field(
         default_factory=lambda: {"divine": 1, "chaos": 30, "exalted": 240},
         description="List of PoE2 currencies and their values relative to the highest currency",
-    )
-    assume_highest_currency: bool = Field(
-        default=True,
-        description="True: If actual currency is not available, assume the value being modified is the highest currency",
     )
     active_game: Literal[1, 2] = Field(
         default=1,

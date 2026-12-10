@@ -10,11 +10,11 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 ## Usage
 1. Run `poemarcut.exe`. The GUI window will open. Configure settings to your liking.
 2. Hover your mouse cursor over an item in a merchant tab.
-3. Press `F2` (default) or `right-click` to open the item price dialog.
+3. Press `F2` (default) to read the item's current price and currency and open the item price dialog.
 4. Press `F3` (default) to adjust the price text downward by 10% (default) and close the dialog.
    (F3 will change to the next-lowest configured currency when the current amount is 1 or max_discount is exceeded.)
 
-- (Optional) Press `F1` (default) before `F2`  to copy the currency type from the item (only necessary if you want to capture the currency type for conversion)
+- If you open the price dialog with the mouse `right-click` instead of `F2`, press `F1` (default) first so the item's currency is known. Without it, prices are still reduced but never converted to another currency.
    
 Press `F6` (default) to disable hotkeys if desired. Hotkeys can be toggled from the GUI.
 
