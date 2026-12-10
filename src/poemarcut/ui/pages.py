@@ -120,8 +120,9 @@ class Page(QScrollArea):
             Label: The heading.
 
         """
-        if self.body.count() > 2:  # not right under the page title
+        if getattr(self, "_has_section", False):  # the first one sits right under the page title
             self.body.addSpacing(10)
+        self._has_section = True
         label = Label(title, size=12, color=INK3, weight=QFont.Weight.Medium)
         label.setContentsMargins(4, 0, 4, 0)
         self.body.addWidget(label)
