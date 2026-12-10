@@ -413,7 +413,7 @@ class AboutPage(Page):
         self._show_update()
 
     def _quit_app(self) -> None:
-        """Quit through the window's normal quit path (saves, stops the hotkeys, hides the tray icon).
+        """Quit through the window's normal quit path (saves, stops the hotkeys, hides the tray icon), without the session summary.
 
         Returns:
             None
@@ -421,7 +421,10 @@ class AboutPage(Page):
         """
         quit_window = getattr(self.window(), "quit", None)
         if callable(quit_window):
-            quit_window()
+            try:
+                quit_window(summary=False)
+            except TypeError:  # a window whose quit() takes no arguments
+                quit_window()
             return
         app = QApplication.instance()
         if app is not None:
