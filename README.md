@@ -8,6 +8,25 @@ Are you going to price check every single one of them again? No way, total waste
 
 Instead, PoEMarcut does the math for you in quickly adjusting item prices downward. Hover over an item, press F1, F2, F3 to reduce its price by the % you set. Repeat on the next item. Do it every time you log on until items sell or they reach nothing and you vendor them.
 
+**[Download the latest release](https://github.com/fedekotek/poemarcut/releases/latest)** (Windows, Path of Exile 2).
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" width="760" alt="Overview: what F3 turns a price of 1 into in each of your currencies, with live poe.ninja prices, reprice stats and the latest reprices">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/guide.png" alt="The built-in guide, step by step"><br><sub><b>Guide</b>: the four presses, step by step, with your own keys and prices.</sub></td>
+    <td width="50%"><img src="docs/screenshots/history.png" alt="History: every reprice by day, with search and CSV export"><br><sub><b>History</b>: every reprice by day, with search, export and items that aren't selling.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/pricing.png" alt="Pricing settings with live explanations"><br><sub><b>Pricing</b>: discount, when to switch currency and price endings, explained with today's prices.</sub></td>
+    <td width="50%"><img src="docs/screenshots/currencies.png" alt="Currencies: league, your currencies sorted by live value"><br><sub><b>Currencies</b>: your league and currencies, sorted by live value.</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots use example history.</sub>
+
 ## Usage
 1. Run `poemarcut.exe`. The window opens on **Overview**, which shows what F3 does to a price of 1 in each of your currencies, with live poe.ninja prices.
 2. Hover your mouse cursor over an item in a merchant tab.
