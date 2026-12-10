@@ -28,13 +28,15 @@ Instead, PoEMarcut does the math for you in quickly adjusting item prices downwa
 <sub>Screenshots use example history.</sub>
 
 ## Usage
-1. Run `poemarcut.exe`. The window opens on **Overview**, which shows what F3 does to a price of 1 in each of your currencies, with live poe.ninja prices.
+**First time?** PoEMarcut opens on a short **Guide** that walks through the presses per item. Try it in game while the guide is open and each step ticks off as you go. Reopen it any time from the sidebar or **How to use** on the Hotkeys page.
+
+1. Run `poemarcut.exe`. After the guide, the window opens on **Overview**, which shows what F3 does to a price of 1 in each of your currencies, with live poe.ninja prices.
 2. Hover your mouse cursor over an item in a merchant tab.
 3. Press `F1` to copy the item's price and currency. Nothing visible happens in-game.
 4. Press `F2` (or right-click) to open the item's price dialog.
 5. Press `F3` to set the new price, switch currency if needed, and confirm.
 
-A small pop-up near the cursor shows what F1 copied and what F3 did (turn these off in **Window**; problems always show). `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
+A small pop-up near the cursor shows what F1 copied and what F3 did, including how many times PoEMarcut has lowered that item ("lowered 3 times", amber from the third time). Turn these off in **Window**; problems always show. `F6` pauses the hotkeys; the switch at the bottom of the sidebar turns them back on. The keys only work while Path of Exile 2 is the active window, and you can rebind them in **Hotkeys**.
 
 If you'd rather confirm yourself, turn off **Reprice also confirms** in **Hotkeys** and press `F4` (Enter) after F3.
 

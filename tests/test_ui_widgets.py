@@ -196,7 +196,7 @@ def shown(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     """
     kinds: list[str] = []
-    monkeypatch.setattr(window.toast, "show_event", lambda ev: kinds.append(ev.kind))
+    monkeypatch.setattr(window.toast, "show_event", lambda ev, **_kw: kinds.append(ev.kind))
     return kinds
 
 

@@ -26,12 +26,31 @@ from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.fmt import MINUS, short_name
 from poemarcut.ui.pages import Page
-from poemarcut.ui.theme import AMBER, FIELD, HAIR, HAIR2, INK, INK2, INK3, LIVE, font, hline
-from poemarcut.ui.widgets import IconStore, Label, Panel, button, draw_chevron, draw_keycap, draw_orb
+from poemarcut.ui.theme import (
+    AMBER,
+    FIELD,
+    HAIR,
+    HAIR2,
+    INK,
+    INK2,
+    INK3,
+    LIVE,
+    font,
+    hline,
+)
+from poemarcut.ui.widgets import (
+    IconStore,
+    Label,
+    Panel,
+    button,
+    draw_chevron,
+    draw_keycap,
+    draw_orb,
+)
 
 STEPS = 4
 LIST_W = 212  # width of the step list beside the illustration
-NARROW_W = 600  # below this page width the step list goes above the illustration
+NARROW_W = 600  # below this page width the step list goes under the illustration
 SCENE_W = 360.0  # the illustrations are drawn on this canvas, then scaled to fit
 SCENE_H = 226.0
 ITEM_NAME = "Hate Corona"
@@ -124,7 +143,7 @@ def draw_big_key(p: QPainter, cx: float, cy: float, label: str, scale: float = 1
     p.restore()
 
 
-def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: float = 1.0) -> None:  # noqa: PLR0913, PLR0917
+def draw_cursor(p: QPainter, x: float, y: float, color: QColor = INK, size: float = 1.0) -> None:
     """Draw a mouse pointer with its tip at (x, y).
 
     Args:
@@ -165,11 +184,11 @@ def draw_mouse(p: QPainter, cx: float, cy: float) -> None:
     lit = QColor(LIVE)
     lit.setAlpha(70)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#151517"))
+    p.setBrush(QColor("#1a1a1d"))
     p.drawPath(path)
     p.setBrush(lit)
     p.drawPath(path.intersected(right))
-    p.setPen(QPen(HAIR2, 1))
+    p.setPen(QPen(QColor(255, 255, 255, 60), 1.2))
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.drawPath(path)
     p.drawLine(QPointF(cx - 15, cy - 4), QPointF(cx + 15, cy - 4))
@@ -260,7 +279,7 @@ def draw_shop(p: QPainter, x: float, y: float, *, dim: bool = False) -> QPointF:
     return centre
 
 
-def draw_tooltip(p: QPainter, icons: IconStore | None, x: float, y: float, ex: Example) -> None:  # noqa: PLR0913, PLR0917
+def draw_tooltip(p: QPainter, icons: IconStore | None, x: float, y: float, ex: Example) -> None:
     """Draw the hovered item's tooltip with its price note.
 
     Args:
@@ -394,7 +413,6 @@ class GuideScene(QWidget):
     """The illustration of the current step, drawn on a fixed canvas and scaled to fit."""
 
     PAD = 14
-    MAX_SCALE = 1.3
 
     def __init__(self, page: "GuidePage") -> None:
         """Create the scene.
@@ -408,6 +426,7 @@ class GuideScene(QWidget):
         """
         super().__init__()
         self.page = page
+        self.max_scale = 1.3  # lower when stacked, so Back/Next stay in view
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
@@ -431,7 +450,7 @@ class GuideScene(QWidget):
             int: Height.
 
         """
-        return int(SCENE_H * min((width - 2 * self.PAD) / SCENE_W, self.MAX_SCALE) + 2 * self.PAD)
+        return int(SCENE_H * min((width - 2 * self.PAD) / SCENE_W, self.max_scale) + 2 * self.PAD)
 
     def sizeHint(self) -> QSize:  # noqa: N802
         """Return the preferred size.
@@ -464,7 +483,7 @@ class GuideScene(QWidget):
             for gy in range(step, int(stage.height()), step):
                 p.drawEllipse(QPointF(gx, gy), 0.7, 0.7)
         pad = self.PAD
-        s = min((self.width() - 2 * pad) / SCENE_W, (self.height() - 2 * pad) / SCENE_H, self.MAX_SCALE)
+        s = min((self.width() - 2 * pad) / SCENE_W, (self.height() - 2 * pad) / SCENE_H, self.max_scale)
         p.translate((self.width() - SCENE_W * s) / 2, (self.height() - SCENE_H * s) / 2)
         p.scale(s, s)
         self.paint_step(p, self.page.current)
@@ -516,7 +535,7 @@ class GuideScene(QWidget):
             draw_dialog(p, icons, QRectF(148, 26, 208, 142), new, selected=False, changed=True, confirm_lit=True)
             self._paint_result(p, 252, 194, ex)
 
-    def _paint_result(self, p: QPainter, cx: float, cy: float, ex: Example) -> None:  # noqa: PLR0913, PLR0917
+    def _paint_result(self, p: QPainter, cx: float, cy: float, ex: Example) -> None:
         """Paint "1 Chaos -> 94 Exalted  -10%" centred at (cx, cy).
 
         Args:
@@ -814,6 +833,36 @@ class GuidePage(Page):
         self._status: tuple[int, str, QColor] | None = None  # step, text, colour
         self._seen: HotkeyEvent | None = None  # last copy or reprice, used as the example
 
+        self.left = self._build_left()
+        self.card = self._build_card()
+
+        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.columns.setSpacing(12)
+        self.columns.addWidget(self.left, 0)
+        self.columns.addWidget(self.card, 1)
+        self.body.addLayout(self.columns)
+        self.tips = Label("", size=12, color=INK3)
+        self.tips.setWordWrap(True)
+        self.body.addSpacing(2)
+        self.add(self.tips)
+        self.finish()
+        self._narrow: bool | None = None
+        self._set_narrow(narrow=False)
+
+        controller.event_received.connect(self.on_event)
+        controller.prices_changed.connect(self.refresh)
+        controller.hotkeys_changed.connect(lambda _on: self.refresh())
+        controller.icons.icon_ready.connect(lambda _id: self.scene.update())
+        self.sm.settings_changed.connect(lambda _field, _value: self.refresh())
+        self.refresh()
+
+    def _build_left(self) -> QWidget:
+        """Create the step list and the "Try it in game" note under it.
+
+        Returns:
+            QWidget: The column.
+
+        """
         self.step_list = StepList(self)
         self.practice = Panel()
         self.practice_row = self.practice.add_row("Try it in game", "", None)
@@ -824,10 +873,17 @@ class GuidePage(Page):
         left_lay.addWidget(self.step_list)
         left_lay.addWidget(self.practice)
         left_lay.addStretch(1)
-        self.left = left
+        return left
 
-        self.card = GuideCard()
-        card = QVBoxLayout(self.card)
+    def _build_card(self) -> GuideCard:
+        """Create the panel with the heading, the illustration, live progress and Back/Next.
+
+        Returns:
+            GuideCard: The panel.
+
+        """
+        panel = GuideCard()
+        card = QVBoxLayout(panel)
         card.setContentsMargins(20, 16, 20, 16)
         card.setSpacing(0)
         self.step_label = Label("", size=11.5, color=INK3, weight=QFont.Weight.Medium)
@@ -858,26 +914,7 @@ class GuidePage(Page):
         foot.addWidget(self.back)
         foot.addWidget(self.next)
         card.addLayout(foot)
-
-        self.columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.columns.setSpacing(12)
-        self.columns.addWidget(left, 0)
-        self.columns.addWidget(self.card, 1)
-        self.body.addLayout(self.columns)
-        self.tips = Label("", size=12, color=INK3)
-        self.tips.setWordWrap(True)
-        self.body.addSpacing(2)
-        self.add(self.tips)
-        self.finish()
-        self._narrow: bool | None = None
-        self._set_narrow(narrow=False)
-
-        controller.event_received.connect(self.on_event)
-        controller.prices_changed.connect(self.refresh)
-        controller.hotkeys_changed.connect(lambda _on: self.refresh())
-        controller.icons.icon_ready.connect(lambda _id: self.scene.update())
-        self.sm.settings_changed.connect(lambda _field, _value: self.refresh())
-        self.refresh()
+        return panel
 
     # ----- texts ---------------------------------------------------------------------------------
 
@@ -1079,7 +1116,7 @@ class GuidePage(Page):
         text = self.status_text()
         self.status.setVisible(bool(text))
         if text and self._status is not None:
-            self.status.setText(f"●  {text}")
+            self.status.setText(f"\u2022  {text}")
             self.status.set_color(self._status[2])
         self.back.setEnabled(self.current > 0)
         self.next.setText("Done" if self.current == STEPS - 1 else "Next")
@@ -1104,7 +1141,7 @@ class GuidePage(Page):
     # ----- layout --------------------------------------------------------------------------------
 
     def _set_narrow(self, *, narrow: bool) -> None:
-        """Put the step list beside the illustration, or above it on a narrow page.
+        """Put the step list beside the illustration, or under it on a narrow page.
 
         Args:
             narrow (bool): Stack them.
@@ -1117,12 +1154,15 @@ class GuidePage(Page):
             return
         self._narrow = narrow
         if narrow:
-            self.columns.setDirection(QBoxLayout.Direction.TopToBottom)
+            self.columns.setDirection(QBoxLayout.Direction.BottomToTop)  # the illustration first, the step list under it
             self.left.setMinimumWidth(0)
             self.left.setMaximumWidth(16777215)
+            self.scene.max_scale = 1.0
         else:
             self.columns.setDirection(QBoxLayout.Direction.LeftToRight)
             self.left.setFixedWidth(LIST_W)
+            self.scene.max_scale = 1.3
+        self.scene.updateGeometry()
 
     def resizeEvent(self, event: QResizeEvent | None) -> None:  # noqa: N802
         """Switch between side by side and stacked.

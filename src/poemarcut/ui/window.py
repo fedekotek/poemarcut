@@ -56,7 +56,7 @@ from poemarcut.ui.pages import (
     WindowPage,
 )
 from poemarcut.ui.snackbar import Snackbar
-from poemarcut.ui.theme import HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
+from poemarcut.ui.theme import AMBER, HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
 from poemarcut.ui.toast import Toast
 from poemarcut.ui.widgets import Toggle
 
@@ -145,7 +145,7 @@ def app_icon() -> QIcon:
     return QIcon(pm)
 
 
-def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None:  # noqa: C901
+def draw_nav_icon(p: QPainter, kind: str, x: float, y: float, c: QColor) -> None:  # noqa: C901, PLR0912
     """Draw a small line icon for a sidebar item.
 
     Args:
@@ -319,6 +319,7 @@ class Sidebar(QWidget):
     """Page navigation and the hotkeys on/off card."""
 
     page_selected = pyqtSignal(int)
+    dev_mode_clicked = pyqtSignal()
 
     ITEM_H = 32
     ITEM_GAP = 4
@@ -345,7 +346,9 @@ class Sidebar(QWidget):
         self.toggle.setToolTip("Turn the hotkeys on or off")
         self.toggle.toggled.connect(lambda on: controller.set_hotkeys(enabled=on))
         controller.hotkeys_changed.connect(self._on_hotkeys)
-        controller.settings_manager.settings_changed.connect(lambda field, _v: self.update() if field.startswith("keys.") else None)
+        controller.settings_manager.settings_changed.connect(
+            lambda field, _v: self.update() if field.startswith("keys.") or field == "logic.dev_mode" else None
+        )
 
     def _on_hotkeys(self, enabled: bool) -> None:  # noqa: FBT001
         """Show the hotkeys state.
@@ -483,6 +486,17 @@ class Sidebar(QWidget):
         index = self._index_at(event.position())
         if index is not None:
             self.page_selected.emit(index)
+        elif self.dev_mode_on() and self._card_rect().contains(event.position()) and not self.toggle.geometry().contains(event.position().toPoint()):
+            self.dev_mode_clicked.emit()
+
+    def dev_mode_on(self) -> bool:
+        """Whether developer mode's one-key reprice is live (on, with the hotkeys on).
+
+        Returns:
+            bool: True while the card shows the developer mode warning.
+
+        """
+        return self.c.hotkeys_enabled and bool(self.c.settings_manager.settings.logic.dev_mode)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the sidebar.
@@ -515,20 +529,22 @@ class Sidebar(QWidget):
         card = self._card_rect()
         theme.rrect(p, card, 10, QColor(255, 255, 255, 8), HAIR)
         on = self.c.hotkeys_enabled
+        dev = self.dev_mode_on()
+        accent = AMBER if dev else LIVE  # amber while one key breaks GGG's one-action rule
         dot = QPointF(card.left() + 16, card.top() + 18)
         if on:
             halo = QRadialGradient(dot, 7)
-            halo.setColorAt(0, QColor(74, 222, 128, 110))
-            halo.setColorAt(1, QColor(74, 222, 128, 0))
+            halo.setColorAt(0, QColor(accent.red(), accent.green(), accent.blue(), 110))
+            halo.setColorAt(1, QColor(accent.red(), accent.green(), accent.blue(), 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(halo))
             p.drawEllipse(dot, 7, 7)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(LIVE if on else INK3)
+        p.setBrush(accent if on else INK3)
         p.drawEllipse(dot, 3, 3)
         title, sub = self.status_text()
         theme.text(p, card.left() + 27, card.top() + 22, title, font(12.5, QFont.Weight.Medium), INK)
-        theme.text(p, card.left() + 27, card.top() + 38, sub, font(11.5), INK3)
+        theme.text(p, card.left() + 27, card.top() + 38, sub, font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal), AMBER if dev else INK3)
         p.end()
 
     def status_text(self) -> tuple[str, str]:
@@ -538,6 +554,8 @@ class Sidebar(QWidget):
             tuple[str, str]: Title and sub line, e.g. ("Hotkeys on", "F6 to pause").
 
         """
+        if self.dev_mode_on():
+            return "Hotkeys on", "Dev mode on"
         if self.c.hotkeys_enabled:
             stop = self.c.key("stop_key")
             return "Hotkeys on", f"{stop} to pause" if stop else "Switch off to pause"
@@ -547,7 +565,7 @@ class Sidebar(QWidget):
 class MainWindow(QWidget):
     """The app window."""
 
-    def __init__(self, controller: Controller) -> None:
+    def __init__(self, controller: Controller) -> None:  # noqa: PLR0915
         """Create the window and its pages.
 
         Args:
@@ -612,6 +630,7 @@ class MainWindow(QWidget):
         self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
         self.overview.recent.open_guide.connect(self.open_guide)
         self.hotkeys.open_guide.connect(self.open_guide)
+        self.sidebar.dev_mode_clicked.connect(self.show_dev_mode)
         self.guide.finished.connect(lambda: self.show_page(self.pages.index(self.overview)))
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
@@ -644,6 +663,16 @@ class MainWindow(QWidget):
         self.stack.setCurrentIndex(index)
         self.snackbar.raise_()  # switching raises the new page, which would cover a message still showing
         self.sidebar.set_current(index)
+
+    def show_dev_mode(self) -> None:
+        """Show the Hotkeys page scrolled to the developer mode switch.
+
+        Returns:
+            None
+
+        """
+        self.show_page(self.pages.index(self.hotkeys))
+        self.hotkeys.ensureWidgetVisible(self.hotkeys.dev)
 
     def open_guide(self) -> None:
         """Show the how-to guide.
@@ -699,7 +728,7 @@ class MainWindow(QWidget):
         # (dialog not open, price not readable, ...) always show, or the hotkey would seem to do nothing.
         if event.kind in TOAST_OPTIONAL_KINDS and not self.sm.settings.gui.show_toast:
             return
-        self.toast.show_event(event)
+        self.toast.show_event(event, times_lowered=self.c.times_lowered(event) if event.kind == "repriced" else 0)
 
     def _on_setting(self, field: str, value: object) -> None:
         """Apply window settings.

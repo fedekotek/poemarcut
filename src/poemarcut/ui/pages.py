@@ -29,6 +29,7 @@ from poemarcut.history import Entry
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
 from poemarcut.ui.controller import RECENT_LIMIT, Controller
+from poemarcut.ui.dev_mode import DevModePanel
 from poemarcut.ui.fmt import MINUS, clock, fmt_age, fmt_amount, short_name
 from poemarcut.ui.stats import StatsRow, draw_reprice, draw_right_meta, overview_tiles
 from poemarcut.ui.theme import AMBER, DANGER, INK, INK2, INK3, LIVE, font, hline
@@ -1314,6 +1315,10 @@ class HotkeysPage(Page):
         note.setWordWrap(True)
         note.setContentsMargins(4, 0, 4, 0)
         self.add(note)
+        self.body.addSpacing(8)
+        self.dev = DevModePanel(controller, lambda value: self._save(sm, "combo_key", value))
+        self.fields["combo_key"] = self.dev.key_field  # clash checks and outside changes, like the other keys
+        self.add(self.dev)
         self.finish()
         sm.settings_changed.connect(self._on_setting)
 

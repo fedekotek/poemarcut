@@ -542,6 +542,7 @@ class Toggle(QAbstractButton):
             None
 
         """
+        self._anim.stop()  # a click's animation would otherwise carry the knob to the old target
         self.blockSignals(True)  # noqa: FBT003
         self.setChecked(checked)
         self.blockSignals(False)  # noqa: FBT003
