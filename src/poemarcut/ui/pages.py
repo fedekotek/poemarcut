@@ -156,7 +156,23 @@ class LadderView(QWidget):
         self.setFixedHeight(self.HEAD_H + max(1, len(self.c.ladder())) * self.ROW_H)
         self.update()
 
-    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802, PLR0915
+    @staticmethod
+    def reason(outcome: logic.Reprice | logic.FloorStop | None, *, is_lowest: bool) -> str:
+        """Say why a row shows no new price.
+
+        Args:
+            outcome (logic.Reprice | logic.FloorStop | None): What F3 does with a price of 1 in this currency.
+            is_lowest (bool): The currency is the cheapest priced one in the list.
+
+        Returns:
+            str: "At your floor", "Lowest currency" or "Over your largest cut".
+
+        """
+        if isinstance(outcome, logic.FloorStop):
+            return "At your floor"
+        return "Lowest currency" if is_lowest else "Over your largest cut"
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the rows.
 
         Args:
@@ -173,7 +189,7 @@ class LadderView(QWidget):
         ladder = self.c.ladder()
         highlight = self.c.last_copied.old_currency if self.c.last_copied else None
         prices = self.c.prices
-        previews = {cid: self.c.preview(1, cid) for cid in ladder if cid in prices.currencies}
+        previews = {cid: self.c.preview_outcome(1, cid) for cid in ladder if cid in prices.currencies}
         priced = [cid for cid in ladder if cid in prices.currencies]
         lowest = priced[-1] if priced else None
         theme.text(p, 16, 25, "Your currencies", font(13, QFont.Weight.Medium), INK)
@@ -181,7 +197,7 @@ class LadderView(QWidget):
         hline(p, 16, w, self.HEAD_H)
         num_font = font(13.5, QFont.Weight.Medium, tnum=True)
         p.setFont(num_font)
-        num_w = max((p.fontMetrics().horizontalAdvance(str(rp.price)) for rp in previews.values() if rp is not None), default=0)
+        num_w = max((p.fontMetrics().horizontalAdvance(str(rp.price)) for rp in previews.values() if isinstance(rp, logic.Reprice)), default=0)
         for i, cid in enumerate(ladder):
             ry = self.HEAD_H + i * self.ROW_H
             cy = ry + self.ROW_H / 2
@@ -199,9 +215,8 @@ class LadderView(QWidget):
                 theme.text(p, w - 18, cy + 4.5, "No price", font(12.5), INK3, "r")
                 continue
             rp = previews.get(cid)
-            if rp is None or rp.currency is None:
-                why = "Lowest currency" if cid == lowest else "Over your largest cut"
-                theme.text(p, w - 18, cy + 4.5, why, font(12.5), INK3, "r")
+            if not isinstance(rp, logic.Reprice) or rp.currency is None:
+                theme.text(p, w - 18, cy + 4.5, self.reason(rp, is_lowest=cid == lowest), font(12.5), INK3, "r")
                 continue
             theme.text(p, w - 18, cy + 4.5, f"{MINUS}{rp.cut_percent:.0f}%", font(12, tnum=True), INK3, "r")
             unit_l = w - 150
@@ -703,9 +718,11 @@ class OverviewPage(Page):
         elif cur not in self.c.prices.currencies:
             self.try_result.show_message(f"No price for {short_name(cur)} yet")
         else:
-            rp = self.c.preview(price, cur)
+            rp = self.c.preview_outcome(price, cur)
             priced = [cid for cid in self.c.ladder() if cid in self.c.prices.currencies]
-            if rp is None and priced and cur == priced[-1]:
+            if isinstance(rp, logic.FloorStop):
+                self.try_result.show_message(f"Can't go lower: your floor is {rp.floor} {short_name(rp.currency)}")
+            elif rp is None and priced and cur == priced[-1]:
                 self.try_result.show_message(f"Can't go lower: {short_name(cur)} is your cheapest currency")
             elif rp is None:
                 max_cut = self.c.settings_manager.settings.logic.max_actual_discount
@@ -717,6 +734,7 @@ class OverviewPage(Page):
 # ----- Pricing --------------------------------------------------------------------------------------
 
 ENDING_SAMPLES = (100, 1000, 537, 250, 1200, 75, 48)  # list prices tried for the endings example
+DEFAULT_FLOOR = 5  # amount shown when the price floor is first switched on ("never below 5 Exalted")
 
 
 def ending_hint(endings: str, discount: int) -> str:
@@ -789,6 +807,7 @@ class PricingPage(Page):
         min_layout = self.min_row.layout()
         if min_layout is not None:
             min_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
+        self._add_floor_rows(cut, lg.price_floor, lg.price_floor_currency)
         self.add(cut)
 
         endings = Panel()
@@ -816,9 +835,45 @@ class PricingPage(Page):
             lambda _i: save(minimum_discount_currency=self.min_currency.current_currency() or "chaos")
         )
         self.min_currency.currentIndexChanged.connect(lambda _i: self._show_minimum())
+        self.floor_toggle.toggled.connect(lambda _on: self._save_floor())
+        self.floor_amount.valueChanged.connect(lambda _v: self._save_floor())
+        self.floor_currency.currentIndexChanged.connect(
+            lambda _i: save(price_floor_currency=self.floor_currency.current_currency() or "exalted")
+        )
+        self.floor_currency.currentIndexChanged.connect(lambda _i: self._show_floor())
         self.endings.changed.connect(self._on_endings)
         self._save = save
         self._show_minimum()
+        self._show_floor()
+
+    def _add_floor_rows(self, panel: Panel, floor: int | None, floor_currency: str) -> None:
+        """Add the price floor switch and, indented under it, the floor amount and currency.
+
+        Args:
+            panel (Panel): The cut settings panel.
+            floor (int | None): Saved floor, None when off.
+            floor_currency (str): Saved floor currency.
+
+        Returns:
+            None
+
+        """
+        self.floor_toggle = Toggle(checked=floor is not None)
+        panel.add_row("Price floor", "Never lower a price past a set value, even for the minimum discount.", self.floor_toggle)
+        self.floor_amount = spin_box(floor or DEFAULT_FLOOR, 1, 100000)
+        self.floor_currency = CurrencyCombo(self.c.icons, merchant_currency_ids(), floor_currency)
+        self.floor_currency.setMinimumWidth(170)
+        controls = QWidget()
+        lay = QHBoxLayout(controls)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self.floor_amount)
+        lay.addWidget(self.floor_currency)
+        self.floor_row = panel.add_row("Never below", "", controls)
+        self.floor_row.hint.setVisible(True)
+        row_layout = self.floor_row.layout()
+        if row_layout is not None:
+            row_layout.setContentsMargins(36, 9, 16, 9)  # indented under its switch
 
     def _limit_ranges(self) -> None:
         """Keep the discount at or below both the switch point and the largest cut.
@@ -864,6 +919,26 @@ class PricingPage(Page):
         )
         self._update_hints()
 
+    def _save_floor(self) -> None:
+        """Save the price floor: the amount when switched on, nothing when off.
+
+        Returns:
+            None
+
+        """
+        self._save(price_floor=self.floor_amount.value() if self.floor_toggle.isChecked() else None)
+        self._show_floor()
+
+    def _show_floor(self) -> None:
+        """Show the floor amount row only while the price floor is on.
+
+        Returns:
+            None
+
+        """
+        self.floor_row.setVisible(self.floor_toggle.isChecked())
+        self._update_hints()
+
     def _switch_example(self) -> str:
         """Find a small price that F3 moves to a cheaper currency, with today's prices.
 
@@ -874,7 +949,7 @@ class PricingPage(Page):
         ladder = self.c.ladder()
         for price in (1, 2):
             for cid in ladder:
-                rp = self.c.preview(price, cid, use_minimum=False)
+                rp = self.c.preview(price, cid, use_minimum=False, use_floor=False)
                 if rp is not None and rp.currency and rp.currency != cid:
                     return f"{price} {short_name(cid)} becomes {rp.price} {short_name(rp.currency)}"
         return ""
@@ -903,6 +978,10 @@ class PricingPage(Page):
         self.max_row.hint.setText(
             f"{f3} never lowers a price by more than {m}% in one press. If no currency in your list gets that close, "
             f"it leaves the price alone; time to vendor it.{extra}"
+        )
+        floor_cid = self.floor_currency.current_currency() or "exalted"
+        self.floor_row.hint.setText(
+            f"{f3} stops at {self.floor_amount.value()} {short_name(floor_cid)} and tells you instead of cutting further."
         )
         self.endings_row.hint.setText(ending_hint(self.endings.value(), d))
 

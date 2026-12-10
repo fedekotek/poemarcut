@@ -268,3 +268,35 @@ def test_f3_ignores_old_number_left_on_clipboard(monkeypatch: pytest.MonkeyPatch
 
     assert game.pasted == []
     assert [e.kind for e in game.events] == ["warning"]
+
+
+def test_f3_at_price_floor_pastes_nothing_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("5 exalted"), dialog_price="5")
+    settings.settings_manager.settings.logic.price_floor = 5  # in the default floor currency, Exalted
+
+    keyboard.on_release(key=Key.f1)
+    keyboard.on_release(key=Key.f2)
+    reads, hotkeys = game.clipboard_reads, len(game.hotkeys)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == []
+    assert game.arrows == []
+    assert game.hotkeys[hotkeys:] == [("ctrl", "c")]  # one game action: copying the price
+    assert game.clipboard_reads - reads == 1  # GGG: the clipboard is read once per key press
+    assert [e.kind for e in game.events] == ["copied", "warning"]
+    assert game.events[-1].message == "Hate Corona is at your floor (5 Exalted Orb). Vendor it or keep the price."
+    assert keyboard._last_price is None  # the copied item is used up, like after a reprice
+
+
+def test_f3_clamps_to_the_price_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text=_item("100 exalted"), dialog_price="100")
+    settings.settings_manager.settings.logic.price_floor = 95  # 100 - 10% = 90 would be under it
+
+    keyboard.on_release(key=Key.f1)
+    keyboard.on_release(key=Key.f2)
+    keyboard.on_release(key=Key.f3)
+
+    assert game.pasted == ["95"]
+    assert game.arrows == []
+    repriced = game.events[-1]
+    assert (repriced.kind, repriced.new_price, repriced.new_currency) == ("repriced", 95, "exalted")
