@@ -256,3 +256,19 @@ def test_about_page_quotes_ggg_word_for_word(window: MainWindow) -> None:
     assert any("may only perform one action that interacts with the game" in q for q in quotes)
     assert any("Reading from the screen or clipboard may only be performed once per manual key press." in q for q in quotes)
     assert window.about.notice.text() == "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+
+
+def test_confirm_key_is_off_while_f3_confirms(window: MainWindow) -> None:
+    field = window.hotkeys.fields["enter_key"]
+    hint = window.hotkeys.rows["enter_key"].hint
+
+    window.sm.update("logic", enter_after_calcprice=True)
+    assert not field.isEnabled()
+    assert "Not needed" in hint.text()
+
+    window.sm.update("logic", enter_after_calcprice=False)
+    assert field.isEnabled()
+    assert "Presses Enter" in hint.text()
+
+    hint.linkActivated.emit("pricing")
+    assert window.stack.currentWidget() is window.pricing

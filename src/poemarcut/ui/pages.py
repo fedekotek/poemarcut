@@ -39,9 +39,11 @@ from poemarcut.ui.widgets import (
     Label,
     Panel,
     Segmented,
+    SettingRow,
     Toggle,
     button,
     draw_orb,
+    key_label,
     merchant_currency_ids,
     spin_box,
 )
@@ -974,13 +976,15 @@ HOTKEYS = (
     ("copyitem_key", "Copy item", "Reads the hovered item's price and currency."),
     ("rightclick_key", "Open price", "Right-clicks the item to open its price dialog."),
     ("calcprice_key", "Reprice", "Pastes the new price, switches currency if needed, and confirms."),
-    ("enter_key", "Confirm", "Presses Enter. Only needed if “Confirm with F3” is off."),
+    ("enter_key", "Confirm", ""),  # hint set by HotkeysPage._update_confirm
     ("stop_key", "Pause hotkeys", "Turns the hotkeys off until you turn them back on."),
 )
 
 
 class HotkeysPage(Page):
     """Key bindings."""
+
+    open_pricing = pyqtSignal()  # the "Confirm with F3" link was clicked
 
     def __init__(self, controller: Controller) -> None:
         """Create the page.
@@ -996,12 +1000,19 @@ class HotkeysPage(Page):
         sm = controller.settings_manager
         keys = Panel()
         self.fields: dict[str, HotkeyField] = {}
+        self.rows: dict[str, SettingRow] = {}
         for name, label, hint in HOTKEYS:
             field = HotkeyField(getattr(sm.settings.keys, name))
             field.captured.connect(lambda value, n=name: self._save(sm, n, value))
-            keys.add_row(label, hint, field)
+            self.rows[name] = keys.add_row(label, hint, field)
             self.fields[name] = field
         self.add(keys)
+        confirm_hint = self.rows["enter_key"].hint
+        confirm_hint.setTextFormat(Qt.TextFormat.RichText)
+        confirm_hint.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        confirm_hint.linkActivated.connect(lambda _link: self.open_pricing.emit())
+        self._sm = sm
+        self._update_confirm()
         note = Label(
             "Each key does one thing in the game, as GGG's third-party rules require, so copy, open and reprice stay separate.",
             size=12,
@@ -1050,6 +1061,35 @@ class HotkeysPage(Page):
         section, _, name = field.partition(".")
         if section == "keys" and name in self.fields:
             self.fields[name].set_key(str(value))
+        if field in {"logic.enter_after_calcprice", "keys.calcprice_key"}:
+            self._update_confirm()
+
+    def _update_confirm(self) -> None:
+        """Turn the Confirm key off while F3 already presses Enter, with a link to that setting.
+
+        Returns:
+            None
+
+        """
+        keys = self._sm.settings.keys
+        f3_confirms = self._sm.settings.logic.enter_after_calcprice
+        link = f'<a href="pricing" style="color:{INK2.name()}; text-decoration:underline;">Confirm with F3</a>'
+        row = self.rows["enter_key"]
+        field = self.fields["enter_key"]
+        if f3_confirms:
+            row.hint.setText(f"Not needed: {key_label(keys.calcprice_key)} already presses Enter ({link} is on in Pricing).")
+            field.setToolTip("Off while \u201cConfirm with F3\u201d is on.")
+        else:
+            row.hint.setText(f"Presses Enter in the price dialog. Turn on {link} in Pricing to skip this key.")
+            field.setToolTip("Click, then press the new key. Esc cancels.")
+        row.hint.setVisible(True)
+        field.setEnabled(not f3_confirms)
+        row.label.set_color(INK3 if f3_confirms else INK)
+        self.rows["calcprice_key"].hint.setText(
+            "Pastes the new price, switches currency if needed, and confirms."
+            if f3_confirms
+            else "Pastes the new price and switches currency if needed."
+        )
 
 
 # ----- Window ---------------------------------------------------------------------------------------

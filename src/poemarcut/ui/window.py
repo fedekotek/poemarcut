@@ -562,12 +562,14 @@ class MainWindow(QWidget):
         self.overview = OverviewPage(controller)
         self.history = HistoryPage(controller)
         self.about = AboutPage(controller)
+        self.pricing = PricingPage(controller)
+        self.hotkeys = HotkeysPage(controller)
         self.pages = [
             self.overview,
             self.history,
-            PricingPage(controller),
+            self.pricing,
             CurrenciesPage(controller),
-            HotkeysPage(controller),
+            self.hotkeys,
             WindowPage(controller),
             self.about,
         ]
@@ -584,6 +586,7 @@ class MainWindow(QWidget):
         self.title_bar.minimize_clicked.connect(self.minimize)
         self.sidebar.page_selected.connect(self.show_page)
         self.overview.recent.view_all.connect(lambda: self.show_page(self.pages.index(self.history)))
+        self.hotkeys.open_pricing.connect(self._show_confirm_setting)
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
@@ -610,6 +613,17 @@ class MainWindow(QWidget):
         """
         self.stack.setCurrentIndex(index)
         self.sidebar.set_current(index)
+
+    def _show_confirm_setting(self) -> None:
+        """Open Pricing and scroll to the "Confirm with F3" switch.
+
+        Returns:
+            None
+
+        """
+        self.show_page(self.pages.index(self.pricing))
+        self.pricing.ensureWidgetVisible(self.pricing.enter_toggle)
+        self.pricing.enter_toggle.setFocus()
 
     def _make_tray(self) -> QSystemTrayIcon | None:
         """Create the tray icon and its menu.
