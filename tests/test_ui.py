@@ -73,7 +73,7 @@ def test_try_a_price_shows_what_f3_does(window: MainWindow) -> None:
     page.try_currency.set_currencies(window.c.ladder(), "chaos")
     page.try_price.setValue(100)
 
-    assert "90 Chaos" in page.try_row.hint.text()
+    assert page.try_result.text().startswith("90 Chaos")
 
 
 def test_pricing_page_saves_settings(window: MainWindow) -> None:
@@ -272,3 +272,32 @@ def test_confirm_key_is_off_while_f3_confirms(window: MainWindow) -> None:
 
     hint.linkActivated.emit("pricing")
     assert window.stack.currentWidget() is window.pricing
+
+
+def test_minimum_discount_is_a_switch(window: MainWindow) -> None:
+    page = window.pricing
+    assert window.sm.settings.logic.minimum_discount is None
+    assert not page.min_row.isVisibleTo(page)
+
+    page.min_toggle.setChecked(True)
+    assert page.min_row.isVisibleTo(page)
+    assert window.sm.settings.logic.minimum_discount == 1
+
+    page.min_amount.setValue(3)
+    assert window.sm.settings.logic.minimum_discount == 3
+    assert "at least 3" in page.min_row.hint.text()
+
+    page.min_toggle.setChecked(False)
+    assert window.sm.settings.logic.minimum_discount is None
+    assert not page.min_row.isVisibleTo(page)
+
+
+def test_pricing_hints_use_the_current_numbers(window: MainWindow) -> None:
+    page = window.pricing
+    window.sm.update("currency", currencies=["divine", "chaos", "exalted"])
+    page.discount.setValue(15)
+
+    assert "At 15%, 100 becomes 85" in page.discount_row.hint.text()
+    assert "more than 25%" in page.switch_row.hint.text()
+    assert "becomes" in page.switch_row.hint.text()  # a live example
+    assert "more than 50%" in page.max_row.hint.text()

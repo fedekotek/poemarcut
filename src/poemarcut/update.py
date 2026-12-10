@@ -15,6 +15,7 @@ GITHUB_RELEASE_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 UPSTREAM_REPO_URL = "https://github.com/cdrg/poemarcut"
+LICENSE_URL = f"{GITHUB_REPO_URL}/blob/main/LICENSE"
 GGG_POLICY_URL = "https://www.pathofexile.com/developer/docs#policy"
 
 logger = logging.getLogger(__name__)

@@ -35,7 +35,10 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: poemarcut-exe
-          path: dist/poemarcut.exe
+          path: |
+            dist/poemarcut.exe
+            dist/poemarcut.zip
+            dist/LICENSE.txt
           if-no-files-found: error
 
   release:
@@ -50,5 +53,8 @@ jobs:
           name: poemarcut-exe
       - uses: softprops/action-gh-release@v2
         with:
-          files: poemarcut.exe
+          files: |
+            poemarcut.zip
+            poemarcut.exe
+            LICENSE.txt
           generate_release_notes: true

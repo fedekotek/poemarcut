@@ -1,11 +1,12 @@
 # PoE Marcut (Path of Exile 2 Market Cut)
+
+> **This is a fork** of [PoEMarcut by cdrg](https://github.com/cdrg/poemarcut), modified by [fedekotek](https://github.com/fedekotek) in 2026: Path of Exile 2 only, a new interface, smarter currency conversion, reprice history and more. Free software under GPLv3, like the original.
+
 You log in to PoE for the day and you have a bunch of unsold items in your merchant tabs.
 
 Are you going to price check every single one of them again? No way, total waste of time.
 
 Instead, PoEMarcut does the math for you in quickly adjusting item prices downward. Hover over an item, press F1, F2, F3 to reduce its price by the % you set. Repeat on the next item. Do it every time you log on until items sell or they reach nothing and you vendor them.
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/I2I7ROZFD) / [![patreon](https://github.com/user-attachments/assets/d52158fe-389c-446e-9054-867f88c5462e)](https://patreon.com/cdrpt) / [![discord](https://cdn.prod.website-files.com/6257adef93867e50d84d30e2/66e3d74e9607e61eeec9c91b_Logo.svg)](https://discord.gg/gRMjT5gVms)
 
 ## Usage
 1. Run `poemarcut.exe`. The window opens on **Overview**, which shows what F3 does to a price of 1 in each of your currencies, with live poe.ninja prices.
@@ -61,15 +62,20 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 ## Installation / Running
 
-Download from [Github Releases](https://github.com/cdrg/poemarcut/releases/latest) (original project). Builds of this fork come from its GitHub Actions: every push builds `poemarcut.exe` on Windows (download it from the run's **Artifacts**), and `v*` tags publish a release. Run `poemarcut.exe`.
+Download `poemarcut.zip` (or just `poemarcut.exe`) from this fork's [GitHub Releases](https://github.com/fedekotek/poemarcut/releases/latest) and run `poemarcut.exe`. Windows may warn that the app is unrecognised because it isn't code-signed; choose **More info → Run anyway**. Every push also builds `poemarcut.exe` in GitHub Actions (download it from the run's **Artifacts**), and `v*` tags publish a release.
 
-Alternatively [run the source from the command line](https://github.com/cdrg/poemarcut#running-from-the-command-line) with python.
+Alternatively [run the source from the command line](#running-from-the-command-line) with python.
 
 ## Settings
 Everything is set in the window and saved to `settings.yaml` in `%APPDATA%\PoEMarcut`, together with the price cache, currency icons, `history.jsonl` and `poemarcut.log` (**About → Open folder**). A `settings.yaml` from an older version in the folder you start the app from is copied over once, and old PoE1/PoE2 settings are converted.
 
 ## Credits
-Inspired by the proof-of-concept by [@nickycakes](https://github.com/nickycakes/poe2price)
+- The original [PoEMarcut](https://github.com/cdrg/poemarcut) is by **cdrg**. Support them on [ko-fi](https://ko-fi.com/I2I7ROZFD) or [Patreon](https://patreon.com/cdrpt), or join their [Discord](https://discord.gg/gRMjT5gVms).
+- Inspired by the proof-of-concept by [@nickycakes](https://github.com/nickycakes/poe2price).
+- Currency prices and icons from [poe.ninja](https://poe.ninja) and GGG's image server; fonts are [Inter](https://rsms.me/inter/) (SIL Open Font License, `assets/fonts/OFL.txt`).
+
+## License
+GPLv3, see [LICENSE](LICENSE). Original work by cdrg; this fork was modified by fedekotek in 2026 (see the commit history for every change).
 
 ## Advanced
 

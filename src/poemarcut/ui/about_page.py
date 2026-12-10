@@ -185,6 +185,11 @@ class AboutPage(Page):
             "A fork of PoEMarcut by cdrg (github.com/cdrg/poemarcut). Thanks for the groundwork.",
             button("View original", on_click=lambda: _open(update.UPSTREAM_REPO_URL)),
         )
+        app.add_row(
+            "License",
+            "Free software under GPLv3, like the original. Modified by fedekotek, 2026.",
+            button("View license", on_click=lambda: _open(update.LICENSE_URL)),
+        )
         folder = button("Open folder", on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths.app_dir()))))
         app.add_row("Settings, history and log", str(paths.app_dir()), folder)
         self.add(app)

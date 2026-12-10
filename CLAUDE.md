@@ -76,5 +76,7 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
 - Version lives in both `pyproject.toml` and `src/poemarcut/__init__.py` — bump together.
 - Hotkey/clipboard/Win32 behaviour can't be exercised here; cover logic in `logic.py`/`item.py` with unit
   tests and say clearly what still needs a manual check on Windows in-game.
-- Upstream links (`cdrg/poemarcut` in README credits, `USER_AGENT`) point at the original repo on
-  purpose; don't change them unless asked. `update.py` checks this fork's releases (the user asked).
+- Upstream links (`cdrg/poemarcut` in README credits and the About page) point at the original repo on
+  purpose; don't change them unless asked. `update.py` and `USER_AGENT` name this fork (the user asked).
+- License is GPLv3 (inherited from upstream): keep `LICENSE`, ship it with builds (`LICENSE.txt` in the
+  zip/release), keep the credit to cdrg and the "modified by" notice in README and About.

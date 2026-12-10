@@ -21,7 +21,7 @@ import requests
 from poemarcut import __version__, paths
 from poemarcut.constants import S_IN_HOUR
 
-USER_AGENT = "poemarcut/" + __version__ + " (+https://github.com/cdrg/poemarcut)"
+USER_AGENT = "poemarcut/" + __version__ + " (+https://github.com/fedekotek/poemarcut)"
 
 CURRENCY_API_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 LEAGUES_API_URL = "https://poe.ninja/poe2/api/data/index-state"

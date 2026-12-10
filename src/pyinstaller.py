@@ -56,6 +56,9 @@ def install() -> None:
         ]
     )
 
+    # GPLv3: ship the license next to the exe (and inside the zip)
+    shutil.copyfile(PROJ_ROOT / "LICENSE", PROJ_ROOT / "dist" / "LICENSE.txt")
+
     # make a zip of the dist directory contents. need to create in other dir then move or the zip will contain itself.
     shutil.make_archive(base_name="poemarcut", format="zip", root_dir=PROJ_ROOT / "dist")
     shutil.move("poemarcut.zip", PROJ_ROOT / "dist")

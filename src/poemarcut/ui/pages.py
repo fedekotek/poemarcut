@@ -36,6 +36,7 @@ from poemarcut.ui.widgets import (
     ChevronCombo,
     CurrencyCombo,
     HotkeyField,
+    IconStore,
     Label,
     Panel,
     Segmented,
@@ -430,6 +431,101 @@ class UpdatedLabel(QWidget):
         p.end()
 
 
+class TryResult(QWidget):
+    """The tester's answer: an arrow, then "4 Chaos -16%" (or a short reason when F3 can't lower it)."""
+
+    def __init__(self, icons: IconStore) -> None:
+        """Create the view.
+
+        Args:
+            icons (IconStore): Currency icons.
+
+        Returns:
+            None
+
+        """
+        super().__init__()
+        self.icons = icons
+        self.price: int | None = None
+        self.currency: str | None = None
+        self.cut: float | None = None
+        self.message = ""
+        self.setFixedHeight(30)
+        self.setMinimumWidth(180)
+        icons.icon_ready.connect(lambda _id: self.update())
+
+    def show_price(self, price: int, currency: str, cut: float) -> None:
+        """Show a new price.
+
+        Args:
+            price (int): New price.
+            currency (str): Its currency.
+            cut (float): Real cut in percent.
+
+        Returns:
+            None
+
+        """
+        self.price, self.currency, self.cut, self.message = price, currency, cut, ""
+        self.update()
+
+    def show_message(self, message: str) -> None:
+        """Show a reason instead of a price.
+
+        Args:
+            message (str): Short text.
+
+        Returns:
+            None
+
+        """
+        self.price, self.currency, self.cut, self.message = None, None, None, message
+        self.update()
+
+    def text(self) -> str:
+        """Return what's shown, as plain text.
+
+        Returns:
+            str: e.g. "4 Chaos -16%".
+
+        """
+        if self.price is None or self.currency is None:
+            return self.message
+        return f"{self.price} {short_name(self.currency)} {MINUS}{self.cut:.0f}%"
+
+    def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
+        """Paint the arrow and the result.
+
+        Args:
+            _event (QPaintEvent | None): Paint event.
+
+        Returns:
+            None
+
+        """
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cy = self.height() / 2
+        x = 10.0
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.3, cap=Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(x, cy), QPointF(x + 14, cy))
+        p.drawLine(QPointF(x + 10, cy - 3.5), QPointF(x + 14, cy))
+        p.drawLine(QPointF(x + 10, cy + 3.5), QPointF(x + 14, cy))
+        x += 26
+        if self.price is None or self.currency is None:
+            msg = QFontMetricsF(font(12.5)).elidedText(self.message, Qt.TextElideMode.ElideRight, self.width() - x - 4)
+            theme.text(p, x, cy + 4.5, msg, font(12.5), INK3)
+            p.end()
+            return
+        draw_orb(p, self.icons, self.currency, x + 10, cy, 20)
+        x += 26
+        x += theme.text(p, x, cy + 5.5, str(self.price), font(16, QFont.Weight.DemiBold, tnum=True), INK) + 6
+        x += theme.text(p, x, cy + 5, short_name(self.currency), font(13.5), INK2) + 10
+        if self.cut is not None:
+            theme.text(p, x, cy + 5, f"{MINUS}{self.cut:.0f}%", font(12.5, tnum=True), INK3)
+        p.end()
+
+
 class OverviewPage(Page):
     """Home: the currency ladder, a price tester and recent reprices."""
 
@@ -455,18 +551,28 @@ class OverviewPage(Page):
         self.ladder = self.add(LadderView(controller))
 
         tester = Panel()
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(16, 12, 16, 14)
+        col.setSpacing(10)
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        head.addWidget(Label("Try a price", size=13, weight=QFont.Weight.Medium))
+        head.addWidget(Label("Type any price to see what F3 would change it to.", size=12, color=INK3))
+        col.addLayout(head)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        line.addWidget(Label("Listed at", size=12.5, color=INK2))
         self.try_price = spin_box(1, 1, 999999)
         self.try_price.setFixedWidth(84)
         self.try_currency = CurrencyCombo(controller.icons, controller.ladder())
         self.try_currency.setMinimumWidth(170)
-        controls = QWidget()
-        lay = QHBoxLayout(controls)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
-        lay.addWidget(self.try_price)
-        lay.addWidget(self.try_currency)
-        self.try_row = tester.add_row("Try a price", "", controls)
-        self.try_row.hint.setVisible(True)
+        self.try_result = TryResult(controller.icons)
+        line.addWidget(self.try_price)
+        line.addWidget(self.try_currency)
+        line.addWidget(self.try_result, 1)
+        col.addLayout(line)
+        tester.add(box)
         self.add(tester)
         self.recent = self.add(RecentView(controller))
         self.finish()
@@ -526,17 +632,18 @@ class OverviewPage(Page):
         cur = self.try_currency.current_currency()
         price = self.try_price.value()
         if cur is None:
-            self.try_row.hint.setText("Pick a currency.")
-            return
-        rp = self.c.preview(price, cur) if self.c.prices.has_prices else None
-        if not self.c.prices.has_prices:
-            self.try_row.hint.setText("Waiting for prices…")
-        elif rp is None:
-            self.try_row.hint.setText(f"F3 can't lower {price} {short_name(cur)} within your max cut.")
+            self.try_result.show_message("Pick a currency")
+        elif not self.c.prices.has_prices:
+            self.try_result.show_message("Waiting for prices\u2026")
+        elif cur not in self.c.prices.currencies:
+            self.try_result.show_message(f"No price for {short_name(cur)} yet")
         else:
-            self.try_row.hint.setText(
-                f"F3 makes it {rp.price} {short_name(rp.currency or cur)} ({MINUS}{rp.cut_percent:.0f}%)."
-            )
+            rp = self.c.preview(price, cur)
+            if rp is None:
+                max_cut = self.c.settings_manager.settings.logic.max_actual_discount
+                self.try_result.show_message(f"Can't go lower within your {max_cut}% largest cut")
+            else:
+                self.try_result.show_price(rp.price, rp.currency or cur, rp.cut_percent)
 
 
 # ----- Pricing --------------------------------------------------------------------------------------
@@ -570,14 +677,12 @@ class PricingPage(Page):
         self.discount = spin_box(lg.discount_percent, 1, 99, " %")
         self.switch_above = spin_box(lg.switch_currency_above, 1, 99, " %")
         self.max_cut = spin_box(lg.max_actual_discount, 1, 99, " %")
-        cut.add_row("Discount", "The cut F3 aims for on each press.", self.discount)
-        cut.add_row(
-            "Switch currency above",
-            "If the cut in the item's currency would be bigger, F3 moves to a cheaper currency in your list.",
-            self.switch_above,
-        )
-        cut.add_row("Largest cut", "F3 never cuts more than this, except for the minimum discount.", self.max_cut)
-        self.min_amount = spin_box(lg.minimum_discount or 0, 0, 100000, special="Off")
+        self.discount_row = cut.add_row("Discount", "", self.discount)
+        self.switch_row = cut.add_row("Switch currency above", "", self.switch_above)
+        self.max_row = cut.add_row("Largest cut", "", self.max_cut)
+        self.min_toggle = Toggle(checked=lg.minimum_discount is not None)
+        cut.add_row("Minimum discount", "Always take off at least a set amount, even past the largest cut.", self.min_toggle)
+        self.min_amount = spin_box(lg.minimum_discount or 1, 1, 100000)
         self.min_currency = CurrencyCombo(controller.icons, merchant_currency_ids(), lg.minimum_discount_currency)
         self.min_currency.setMinimumWidth(170)
         min_controls = QWidget()
@@ -586,7 +691,8 @@ class PricingPage(Page):
         mlay.setSpacing(8)
         mlay.addWidget(self.min_amount)
         mlay.addWidget(self.min_currency)
-        cut.add_row("Minimum discount", "Always take off at least this much.", min_controls)
+        self.min_row = cut.add_row("Take off at least", "", min_controls)
+        self.min_row.hint.setVisible(True)
         self.add(cut)
 
         endings = Panel()
@@ -621,14 +727,82 @@ class PricingPage(Page):
         self.discount.valueChanged.connect(lambda v: save(discount_percent=v))
         self.switch_above.valueChanged.connect(lambda v: save(switch_currency_above=v))
         self.max_cut.valueChanged.connect(lambda v: save(max_actual_discount=v))
-        self.min_amount.valueChanged.connect(lambda v: save(minimum_discount=v or None))
+        controller.prices_changed.connect(self._update_hints)
+        sm.settings_changed.connect(lambda _f, _v: self._update_hints())
+        self.min_toggle.toggled.connect(lambda _on: self._save_minimum())
+        self.min_amount.valueChanged.connect(lambda _v: self._save_minimum())
         self.min_currency.currentIndexChanged.connect(
             lambda _i: save(minimum_discount_currency=self.min_currency.current_currency() or "chaos")
         )
+        self.min_currency.currentIndexChanged.connect(lambda _i: self._show_minimum())
         self.endings.changed.connect(self._on_endings)
         self.enter_toggle.toggled.connect(lambda v: save(enter_after_calcprice=v))
         self.delay.valueChanged.connect(lambda v: save(price_delay=round(v, 2)))
         self._save = save
+        self._show_minimum()
+
+    def _save_minimum(self) -> None:
+        """Save the minimum discount: the amount when switched on, nothing when off.
+
+        Returns:
+            None
+
+        """
+        self._save(minimum_discount=self.min_amount.value() if self.min_toggle.isChecked() else None)
+        self._show_minimum()
+
+    def _show_minimum(self) -> None:
+        """Show the amount row only while the minimum discount is on.
+
+        Returns:
+            None
+
+        """
+        on = self.min_toggle.isChecked()
+        self.min_row.setVisible(on)
+        amount = self.min_amount.value()
+        self.min_row.hint.setText(f"Every F3 lowers the price by at least {amount} {currency_name(self.min_currency.current_currency())}'s worth.")
+        self._update_hints()
+
+    def _switch_example(self) -> str:
+        """Find a small price that F3 moves to a cheaper currency, with today's prices.
+
+        Returns:
+            str: e.g. "2 Divine becomes 9 Chaos", or "" if none.
+
+        """
+        ladder = self.c.ladder()
+        for price in (1, 2):
+            for cid in ladder:
+                rp = self.c.preview(price, cid)
+                if rp is not None and rp.currency and rp.currency != cid:
+                    return f"{price} {short_name(cid)} becomes {rp.price} {short_name(rp.currency)}"
+        return ""
+
+    def _update_hints(self) -> None:
+        """Explain the cut settings with the current numbers and an example from today's prices.
+
+        Returns:
+            None
+
+        """
+        d = self.discount.value()
+        s = self.switch_above.value()
+        m = self.max_cut.value()
+        for row in (self.discount_row, self.switch_row, self.max_row):
+            row.hint.setVisible(True)
+        self.discount_row.hint.setText(f"How much each F3 press lowers a price. At {d}%, 100 becomes {100 - d}.")
+        example = self._switch_example()
+        self.switch_row.hint.setText(
+            f"Prices are whole numbers, so small ones can't drop by exactly {d}%: 2 can only go to 1, a 50% cut. "
+            f"When the cut in the item's own currency would be more than {s}%, F3 uses a cheaper currency from your list instead"
+            + (f" (today, {example})." if example else ".")
+        )
+        extra = " The minimum discount can go past this." if self.min_toggle.isChecked() else ""
+        self.max_row.hint.setText(
+            f"F3 never lowers a price by more than {m}% in one press. If no currency in your list gets that close, "
+            f"it leaves the price alone; time to vendor it.{extra}"
+        )
 
     def _on_endings(self, value: str) -> None:
         """Save the price ending style and update its hint.
