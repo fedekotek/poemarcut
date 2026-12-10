@@ -22,6 +22,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import QDoubleSpinBox, QHBoxLayout, QVBoxLayout, QWidget
 
 from poemarcut.hotkeys import key_label
+from poemarcut.i18n import tr
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.theme import AMBER, HAIR2, INK, INK2, INK3, font
@@ -29,7 +30,8 @@ from poemarcut.ui.widgets import HotkeyField, Label, Panel, Toggle, button, guar
 
 logger = logging.getLogger(__name__)
 
-# GGG's third-party policy, word for word (https://www.pathofexile.com/developer/docs#policy).
+# GGG's third-party policy, word for word (https://www.pathofexile.com/developer/docs#policy). Always in English:
+# never pass these to tr.
 BROKEN_RULES = (
     (
         "The resulting function may only perform one action that interacts with the game "
@@ -221,7 +223,7 @@ class ConfirmOverlay(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
-        self.cancel_button = button("Cancel", on_click=self._reject)
+        self.cancel_button = button(tr("Cancel"), on_click=self._reject)
         self.confirm_button = button(confirm_label, on_click=self._accept)
         self.confirm_button.setStyleSheet(theme.danger_button_style())
         theme.changes.changed.connect(self._restyle)
@@ -374,13 +376,15 @@ def confirm_dev_mode(host: QWidget, combo_key: str) -> ConfirmOverlay:
     """
     return ConfirmOverlay(
         host,
-        "Turn on developer mode?",
-        f"{combo_key} would copy the item, open its price dialog and reprice it in one press: three game actions "
-        "and two clipboard reads. GGG's third-party policy says:",
+        tr("Turn on developer mode?"),
+        tr(
+            "{key} would copy the item, open its price dialog and reprice it in one press: three game actions "
+            "and two clipboard reads. GGG's third-party policy says:",
+            key=combo_key,
+        ),
         BROKEN_RULES,
-        "Breaking these rules can get your account banned, and GGG hasn't approved this tool. "
-        "Only turn it on if you accept that risk.",
-        "Turn on anyway",
+        tr("Breaking these rules can get your account banned, and GGG hasn't approved this tool. Only turn it on if you accept that risk."),
+        tr("Turn on anyway"),
     )
 
 
@@ -404,12 +408,12 @@ class DevModePanel(Panel):
         lg = self.sm.settings.logic
         self.overlay: ConfirmOverlay | None = None
         self.toggle = Toggle(checked=lg.dev_mode)
-        self.main_row = self.add_row("Developer mode", "", self.toggle)
+        self.main_row = self.add_row(tr("Developer mode"), "", self.toggle)
         self.key_field = HotkeyField(self.sm.settings.keys.combo_key)
         self.key_field.captured.connect(on_capture)
         self.key_row = self.add_row(
-            "One-key reprice",
-            "Copies the hovered item, opens its price dialog and reprices it. Press it with the dialog closed.",
+            tr("One-key reprice"),
+            tr("Copies the hovered item, opens its price dialog and reprices it. Press it with the dialog closed."),
             self.key_field,
         )
         self.wait = QDoubleSpinBox()
@@ -425,8 +429,8 @@ class DevModePanel(Panel):
         self.wait.setKeyboardTracking(False)
         guard_wheel(self.wait)
         self.wait_row = self.add_row(
-            "Dialog wait",
-            "Time the price dialog gets to open before repricing. Raise it if the price sometimes isn't pasted.",
+            tr("Dialog wait"),
+            tr("Time the price dialog gets to open before repricing. Raise it if the price sometimes isn't pasted."),
             self.wait,
         )
         for row in (self.key_row, self.wait_row):
@@ -547,13 +551,12 @@ class DevModePanel(Panel):
         self.wait_row.setVisible(on)
         if on:
             self.main_row.hint.setText(
-                f"On. {self._combo_key()} does three game actions in one press, which GGG's rules don't allow. Use at your own risk."
+                tr("On. {key} does three game actions in one press, which GGG's rules don't allow. Use at your own risk.", key=self._combo_key())
             )
             self.main_row.hint.set_color(AMBER)
         else:
             self.main_row.hint.setText(
-                "Adds a key that copies, opens and reprices in one press. That breaks GGG's one-action rule "
-                "and can get your account banned."
+                tr("Adds a key that copies, opens and reprices in one press. That breaks GGG's one-action rule and can get your account banned.")
             )
             self.main_row.hint.set_color(INK3)
         self.main_row.hint.setVisible(True)

@@ -35,6 +35,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
+from poemarcut.i18n import N_, tr
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
 from poemarcut.ui.chrome import draw_mark
@@ -66,11 +67,11 @@ STEPS = 4
 SCENE_W = 600.0  # the stage is drawn on this canvas, then scaled to fit
 SCENE_H = 300.0
 LOOP_MS = 3600  # one run of a step's animation; it holds on the last frame before repeating
-ITEM_NAME = "Hate Corona"
+ITEM_NAME = "Hate Corona"  # game text (item name, base and mods) stays in English, like currency names
 ITEM_BASE = "Ancestral Tiara"
 GOLD = theme.RARE  # rare item name and the hovered item's frame
 SELECTION = theme.TEXT_SELECT  # selected text in the price box
-SHORT_LABELS = ("Hover", "Copy", "Open", "Reprice")
+SHORT_LABELS = (N_("Hover"), N_("Copy"), N_("Open"), N_("Reprice"))  # shown through tr
 
 
 @dataclass(frozen=True)
@@ -387,10 +388,10 @@ def draw_shop(p: QPainter, icons: IconStore | None, lit: float, *, dim: float = 
     g.setColorAt(1, theme.SCENE_BOTTOM)
     theme.rrect(p, r, 14, QBrush(g), HAIR2)
     hline(p, r.left() + 12, r.right() - 12, r.top() + 0.5, theme.sheen(16))
-    theme.text(p, r.left() + 16, r.top() + 23, "Merchant", font(12, QFont.Weight.Medium), INK)
+    theme.text(p, r.left() + 16, r.top() + 23, tr("Merchant"), font(12, QFont.Weight.Medium), INK)
     tab = QRectF(r.right() - 72, r.top() + 10, 58, 20)
     theme.rrect(p, tab, 6, theme.tint(12), HAIR)
-    theme.text(p, tab.center().x(), tab.top() + 14, "Shop 1", font(10.5, QFont.Weight.Medium), INK2, "c")
+    theme.text(p, tab.center().x(), tab.top() + 14, tr("Shop 1"), font(10.5, QFont.Weight.Medium), INK2, "c")
     hline(p, r.left(), r.right(), r.top() + 38, HAIR)
     o = shop_grid_origin()
     p.setPen(Qt.PenStyle.NoPen)
@@ -514,7 +515,7 @@ def draw_tooltip(p: QPainter, icons: IconStore | None, r: QRectF, ex: Example, n
     note = QRectF(x + 10, y + 127, w - 20, 32)
     theme.rrect(p, note, 8, faded(GOLD, 0.08 + 0.14 * note_lit), faded(GOLD, 0.12 + 0.6 * note_lit))
     f_l, f_p = font(11.5), font(12, QFont.Weight.DemiBold)
-    label = "Note: ~price"
+    label = tr("Note: ~price")
     price = f"{ex.price} {currency_name(ex.currency)}"
     lw = QFontMetricsF(f_l).horizontalAdvance(label)
     pw = QFontMetricsF(f_p).horizontalAdvance(price)
@@ -609,13 +610,13 @@ def draw_dialog(  # noqa: PLR0913
     theme.rrect(p, r.translated(0, 6), 14, theme.shadow(130))
     theme.rrect(p, r, 14, theme.SCENE_DIALOG, HAIR2)
     hline(p, x + 12, x + w - 12, y + 0.5, theme.sheen(18))
-    theme.text(p, x + 18, y + 27, "Set price", font(13, QFont.Weight.DemiBold), INK)
+    theme.text(p, x + 18, y + 27, tr("Set price"), font(13, QFont.Weight.DemiBold), INK)
     hline(p, x + 1, x + w - 1, y + 42, HAIR)
     edge = QColor(HAIR2)
     if changed > 0:
         edge = faded(LIVE, 0.25 + 0.55 * changed)
-    theme.text(p, x + 18, y + 64, "Price", font(11), INK3)
-    theme.text(p, x + 100, y + 64, "Currency", font(11), INK3)
+    theme.text(p, x + 18, y + 64, tr("Price"), font(11), INK3)
+    theme.text(p, x + 100, y + 64, tr("Currency"), font(11), INK3)
     box = QRectF(x + 18, y + 72, 70, 36)
     theme.rrect(p, box, 8, FIELD, edge)
     f_num = font(15, QFont.Weight.DemiBold, tnum=True)
@@ -637,10 +638,10 @@ def draw_dialog(  # noqa: PLR0913
     if confirm > 0:
         accent = theme.ACCENT
         theme.rrect(p, btn, 8, faded(accent, 0.15 + 0.85 * confirm), faded(accent, confirm))
-        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK if confirm < 0.5 else theme.ON_ACCENT, "c")  # noqa: PLR2004
+        theme.text(p, btn.center().x(), btn.y() + 21, tr("Confirm"), font(12.5, QFont.Weight.Medium), INK if confirm < 0.5 else theme.ON_ACCENT, "c")  # noqa: PLR2004
     else:
         theme.rrect(p, btn, 8, theme.tint(10), HAIR2)
-        theme.text(p, btn.center().x(), btn.y() + 21, "Confirm", font(12.5, QFont.Weight.Medium), INK2, "c")
+        theme.text(p, btn.center().x(), btn.y() + 21, tr("Confirm"), font(12.5, QFont.Weight.Medium), INK2, "c")
 
 
 # ----- widgets --------------------------------------------------------------------------------------
@@ -803,11 +804,11 @@ class GuideStage(QWidget):
         """
         page = self.page
         if all(i in page.done for i in range(STEPS)):
-            color, text = LIVE, "Done in game"
+            color, text = LIVE, tr("Done in game")
         elif page.c.hotkeys_enabled:
-            color, text = LIVE, "Live: try it in game"
+            color, text = LIVE, tr("Live: try it in game")
         else:
-            color, text = AMBER, "Hotkeys paused"
+            color, text = AMBER, tr("Hotkeys paused")
         f = font(11.5, QFont.Weight.Medium)
         w = QFontMetricsF(f).horizontalAdvance(text) + 30
         r = QRectF(14, 14, w, 24)
@@ -868,7 +869,7 @@ class GuideStage(QWidget):
             p.restore()
             callout = ease(phase(t, 0.72, 0.9))
             if callout > 0:
-                self._paint_callout(p, note, "The price PoEMarcut lowers", callout)
+                self._paint_callout(p, note, tr("The price PoEMarcut lowers"), callout)
         pt = cursor_point(phase(t, 0.0, 0.32))
         draw_cursor(p, pt.x(), pt.y())
 
@@ -888,18 +889,18 @@ class GuideStage(QWidget):
         """
         tip = TIP_RECT
         draw_tooltip(p, icons, tip, ex, 1.0 - 0.6 * ease(phase(t, 0.3, 0.6)))
-        label = self.page.key_or("copyitem_key", "Copy")
+        label = self.page.key_or("copyitem_key", tr("Copy"))
         draw_backdrop(p, key_pos.x(), key_pos.y(), key3d_width(label))
         draw_key3d(p, key_pos.x(), key_pos.y(), label, press(t, 0.12))
         fly = ease(phase(t, 0.3, 0.62))
         if fly > 0:
             start = QPointF(tip.center().x(), tip.top() + 143)
             cy = start.y() + (246 - start.y()) * fly
-            parts: list[tuple[str, str | None, bool]] = [("Copied", None, False), (f"{ex.price} {short_name(ex.currency)}", ex.currency, True)]
+            parts: list[tuple[str, str | None, bool]] = [(tr("Copied"), None, False), (f"{ex.price} {short_name(ex.currency)}", ex.currency, True)]
             draw_popup(p, icons, start.x(), cy, parts, min(1.0, fly * 1.6))
         sub = ease(phase(t, 0.64, 0.82))
         if sub > 0:
-            theme.text(p, tip.center().x(), 284, "Nothing changes in the game", font(11.5), faded(INK3, sub), "c")
+            theme.text(p, tip.center().x(), 284, tr("Nothing changes in the game"), font(11.5), faded(INK3, sub), "c")
 
     def _paint_open(self, p: QPainter, icons: IconStore | None, ex: Example, key_pos: QPointF, t: float) -> None:
         """Paint the open step: the key or a right-click, then the price dialog growing out of the item.
@@ -916,13 +917,13 @@ class GuideStage(QWidget):
 
         """
         depth = press(t, 0.1)
-        label = self.page.key_or("rightclick_key", "Open")
+        label = self.page.key_or("rightclick_key", tr("Open"))
         kw = key3d_width(label)
         total = kw + 12 + 14 + 12 + 26
         left = key_pos.x() - total / 2
         draw_backdrop(p, key_pos.x(), key_pos.y(), total)
         draw_key3d(p, left + kw / 2, key_pos.y(), label, depth)
-        theme.text(p, left + kw + 12 + 7, key_pos.y() + 6, "or", font(12), INK3, "c")
+        theme.text(p, left + kw + 12 + 7, key_pos.y() + 6, tr("or"), font(12), INK3, "c")
         draw_mouse(p, left + total - 13, key_pos.y() + 2, depth)
         grow = ease(phase(t, 0.24, 0.5))
         if grow <= 0:
@@ -945,7 +946,7 @@ class GuideStage(QWidget):
         p.restore()
         note = ease(phase(t, 0.7, 0.86))
         if note > 0:
-            theme.text(p, final.center().x(), final.bottom() + 30, "The price is selected, ready for the next key", font(11.5), faded(INK3, note), "c")
+            theme.text(p, final.center().x(), final.bottom() + 30, tr("The price is selected, ready for the next key"), font(11.5), faded(INK3, note), "c")
 
     def _paint_reprice(self, p: QPainter, icons: IconStore | None, ex: Example, key_pos: QPointF, t: float) -> None:
         """Paint the reprice step: the key, the dialog changing, then the result pop-up.
@@ -964,9 +965,9 @@ class GuideStage(QWidget):
         page = self.page
         confirms = page.confirms()
         depth = press(t, 0.08)
-        label = page.key_or("calcprice_key", "Reprice")
+        label = page.key_or("calcprice_key", tr("Reprice"))
         kw = key3d_width(label)
-        enter_label = page.key_or("enter_key", "Enter")
+        enter_label = page.key_or("enter_key", "Enter")  # the key's name, not translated
         ew = key3d_width(enter_label)
         appear = 0.0 if confirms else ease(phase(t, 0.56, 0.64))
         total = kw + (12 + ew) * appear
@@ -1151,7 +1152,7 @@ class Stepper(QWidget):
                 draw_cursor(p, x + 6, 21, INK2 if (is_current or is_done) else INK3, 0.85)
                 x += 26
             f_title = font(13, QFont.Weight.Medium)
-            tw = theme.text(p, x, 34, SHORT_LABELS[i], f_title, label_color)
+            tw = theme.text(p, x, 34, tr(SHORT_LABELS[i]), f_title, label_color)
             if is_done:
                 cx, cy = x + tw + 12, 29.5
                 p.setPen(QPen(LIVE, 1.6, cap=Qt.PenCapStyle.RoundCap, join=Qt.PenJoinStyle.RoundJoin))
@@ -1178,7 +1179,7 @@ class GuidePage(Page):
             None
 
         """
-        super().__init__("How to use", "Four presses per item in your merchant tab.")
+        super().__init__(tr("How to use"), tr("Four presses per item in your merchant tab."))
         self.c = controller
         self.sm = controller.settings_manager
         self.current = 0
@@ -1186,7 +1187,7 @@ class GuidePage(Page):
         self._status: tuple[int, str, QColor] | None = None  # step, text, colour
         self._seen: HotkeyEvent | None = None  # last copy or reprice, used as the example
 
-        self.skip = button("Skip guide", on_click=self._skip)
+        self.skip = button(tr("Skip guide"), on_click=self._skip)
         self.header.addWidget(self.skip, 0, Qt.AlignmentFlag.AlignTop)
         self.stepper = Stepper(self)
         self.stage = GuideStage(self)
@@ -1228,8 +1229,8 @@ class GuidePage(Page):
         texts.addWidget(self.tips)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        self.back = button("Back", on_click=lambda: self.go(self.current - 1))
-        self.next = button("Next", primary=True, on_click=self._next)
+        self.back = button(tr("Back"), on_click=lambda: self.go(self.current - 1))
+        self.next = button(tr("Next"), primary=True, on_click=self._next)
         buttons.addWidget(self.back)
         buttons.addWidget(self.next)
         row = QHBoxLayout()
@@ -1275,37 +1276,39 @@ class GuidePage(Page):
         open_key = self.c.key("rightclick_key")
         reprice = self.c.key("calcprice_key")
         confirm = self.c.key("enter_key")
-        copy_s, open_s, reprice_s = copy or "the copy key", open_key or "the open key", reprice or "the reprice key"
+        copy_s, open_s, reprice_s = copy or tr("the copy key"), open_key or tr("the open key"), reprice or tr("the reprice key")
         if self.confirms():
-            sub4 = "types it and confirms"
-            caption4 = "PoEMarcut types the new price, switches the currency if it needs to, and confirms. That's one item done."
+            sub4 = tr("types it and confirms")
+            caption4 = tr("PoEMarcut types the new price, switches the currency if it needs to, and confirms. That's one item done.")
         else:
-            sub4 = f"types it, then {confirm}" if confirm else "types it, then confirm"
-            confirm_s = confirm or "the confirm key"
-            caption4 = f"PoEMarcut types the new price and switches the currency if it needs to. Then press {confirm_s} to confirm."
+            sub4 = tr("types it, then {key}", key=confirm) if confirm else tr("types it, then confirm")
+            caption4 = tr(
+                "PoEMarcut types the new price and switches the currency if it needs to. Then press {key} to confirm.",
+                key=confirm or tr("the confirm key"),
+            )
         return [
             Step(
-                "Hover an item",
-                "in your merchant tab",
+                tr("Hover an item"),
+                tr("in your merchant tab"),
                 "",
-                "Hover an item in your merchant tab",
-                "Open your shop in Path of Exile 2 and point at the item you want to sell for less. Its tooltip shows the price.",
+                tr("Hover an item in your merchant tab"),
+                tr("Open your shop in Path of Exile 2 and point at the item you want to sell for less. Its tooltip shows the price."),
             ),
             Step(
-                "Copy it",
-                "reads the price",
+                tr("Copy it"),
+                tr("reads the price"),
                 copy,
-                f"Press {copy_s} to copy it",
-                "PoEMarcut copies the item's text and reads its price and currency.",
+                tr("Press {key} to copy it", key=copy_s),
+                tr("PoEMarcut copies the item's text and reads its price and currency."),
             ),
             Step(
-                "Open the price",
-                "or right-click it",
+                tr("Open the price"),
+                tr("or right-click it"),
                 open_key,
-                f"Press {open_s} to open the price",
-                "Or right-click the item. The price dialog opens with the price selected, ready for the next key.",
+                tr("Press {key} to open the price", key=open_s),
+                tr("Or right-click the item. The price dialog opens with the price selected, ready for the next key."),
             ),
-            Step("Reprice", sub4, reprice, f"Press {reprice_s} to reprice", caption4),
+            Step(tr("Reprice"), sub4, reprice, tr("Press {key} to reprice", key=reprice_s), caption4),
         ]
 
     def example(self) -> Example:
@@ -1399,15 +1402,18 @@ class GuidePage(Page):
             self._seen = event
             self.done.update({0, 1})
             what = self._amount(event.old_price, event.old_currency)
-            source = f" from {event.item_name}" if event.item_name else ""
-            self._status = (2, f"Got it: {what} copied{source}.", LIVE)
+            if event.item_name:
+                status = tr("Got it: {amount} copied from {item}.", amount=what, item=event.item_name)
+            else:
+                status = tr("Got it: {amount} copied.", amount=what)
+            self._status = (2, status, LIVE)
             self.go(2)
         elif event.kind == "repriced":
             self._seen = event
             self.done.update(range(STEPS))
             old = self._amount(event.old_price, event.old_currency)
             new = self._amount(event.new_price, event.new_currency)
-            self._status = (3, f"Done: {old} → {new}.", LIVE)
+            self._status = (3, tr("Done: {old} → {new}.", old=old, new=new), LIVE)
             self.go(3)
             self.stage.restart()
         elif event.message:
@@ -1427,7 +1433,7 @@ class GuidePage(Page):
 
         """
         parts = [str(price) if price is not None else "", short_name(currency_id) if currency_id else ""]
-        return " ".join(s for s in parts if s) or "the price"
+        return " ".join(s for s in parts if s) or tr("the price")
 
     def status_text(self) -> str:
         """Return the live progress line shown on the current step ("" for none).
@@ -1458,15 +1464,17 @@ class GuidePage(Page):
             self.status.set_color(self._status[2])
         self.back.setEnabled(self.current > 0)
         last = self.current == STEPS - 1
-        self.next.setText("Done" if last else "Next")
+        self.next.setText(tr("Done") if last else tr("Next"))
         keys = ", ".join(k for k in (self.c.key("copyitem_key"), self.c.key("rightclick_key"), self.c.key("calcprice_key")) if k)
         stop = self.c.key("stop_key")
-        pause = f" {stop} pauses the hotkeys." if stop else ""
-        self.tips.setText(f"Not selling? Repeat {keys} later for another cut.{pause}")
+        tips = tr("Not selling? Repeat {keys} later for another cut.", keys=keys)
+        if stop:
+            tips += " " + tr("{key} pauses the hotkeys.", key=stop)
+        self.tips.setText(tips)
         self.tips.setVisible(last)
         if self.c.hotkeys_enabled:
-            self.subtitle.setText("Four presses per item in your merchant tab. Try them in game: each step ticks off.")
+            self.subtitle.setText(tr("Four presses per item in your merchant tab. Try them in game: each step ticks off."))
         else:
-            self.subtitle.setText("Four presses per item in your merchant tab. Switch the hotkeys on to try them.")
+            self.subtitle.setText(tr("Four presses per item in your merchant tab. Switch the hotkeys on to try them."))
         self.stepper.update()
         self.stage.update()

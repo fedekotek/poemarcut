@@ -45,6 +45,7 @@ from PyQt6.QtWidgets import (
 )
 
 from poemarcut import constants, currency, hotkeys, keyboard
+from poemarcut.i18n import tr
 from poemarcut.ui import theme
 from poemarcut.ui.theme import HAIR, HAIR2, INK, INK2, INK3, font, hline, rrect
 
@@ -987,7 +988,7 @@ class HotkeyField(QPushButton):
         self.setFixedWidth(130)
         self.setFont(font(12.5, QFont.Weight.Medium))
         self.clicked.connect(self._start)
-        self.setToolTip("Click, then press the new key. Esc cancels.")
+        self.setToolTip(tr("Click, then press the new key. Esc cancels."))
         self._refresh()
 
     def set_key(self, key_str: str) -> None:
@@ -1011,7 +1012,7 @@ class HotkeyField(QPushButton):
             None
 
         """
-        self.setText("Press a key…" if self._listening else key_label(self._key) or "Not set")
+        self.setText(tr("Press a key…") if self._listening else key_label(self._key) or tr("Not set"))
 
     def _start(self) -> None:
         """Start listening for the next key press.

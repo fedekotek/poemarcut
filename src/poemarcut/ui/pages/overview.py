@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from poemarcut import logic
 from poemarcut.history import Entry
+from poemarcut.i18n import tr
 from poemarcut.keyboard import HotkeyEvent, currency_name
 from poemarcut.ui import theme
 from poemarcut.ui.controller import RECENT_LIMIT, Controller
@@ -83,8 +84,8 @@ class LadderView(QWidget):
 
         """
         if isinstance(outcome, logic.FloorStop):
-            return "At your floor"
-        return "Lowest currency" if is_lowest else "Over your largest cut"
+            return tr("At your floor")
+        return tr("Lowest currency") if is_lowest else tr("Over your largest cut")
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the rows.
@@ -106,8 +107,8 @@ class LadderView(QWidget):
         previews = {cid: self.c.preview_outcome(1, cid) for cid in ladder if cid in prices.currencies}
         priced = [cid for cid in ladder if cid in prices.currencies]
         lowest = priced[-1] if priced else None
-        theme.text(p, 16, 25, "Your currencies", font(13, QFont.Weight.Medium), INK)
-        theme.text(p, w - 18, 25, f"Listed at 1, {self.c.key('calcprice_key')} makes it", font(12), INK3, "r")
+        theme.text(p, 16, 25, tr("Your currencies"), font(13, QFont.Weight.Medium), INK)
+        theme.text(p, w - 18, 25, tr("Listed at 1, {key} makes it", key=self.c.key("calcprice_key")), font(12), INK3, "r")
         hline(p, 16, w, self.HEAD_H)
         num_font = font(13.5, QFont.Weight.Medium, tnum=True)
         p.setFont(num_font)
@@ -124,9 +125,9 @@ class LadderView(QWidget):
             draw_orb(p, self.c.icons, cid, 31, cy, 26)
             nw = theme.text(p, 54, cy + 5, currency_name(cid), font(13.5, QFont.Weight.Medium), INK)
             if prices.is_low_volume(cid):
-                theme.tag(p, 54 + nw + 8, cy, "Low volume", AMBER)
+                theme.tag(p, 54 + nw + 8, cy, tr("Low volume"), AMBER)
             if cid not in prices.currencies:
-                theme.text(p, w - 18, cy + 4.5, "No price", font(12.5), INK3, "r")
+                theme.text(p, w - 18, cy + 4.5, tr("No price"), font(12.5), INK3, "r")
                 continue
             rp = previews.get(cid)
             if not isinstance(rp, logic.Reprice) or rp.currency is None:
@@ -144,7 +145,7 @@ class LadderView(QWidget):
             p.drawLine(QPointF(ax + 9, cy - 3.5), QPointF(ax + 13, cy))
             p.drawLine(QPointF(ax + 9, cy + 3.5), QPointF(ax + 13, cy))
         if not ladder:
-            theme.text(p, 16, self.HEAD_H + self.ROW_H / 2 + 4.5, "Add currencies in the Currencies tab.", font(12.5), INK3)
+            theme.text(p, 16, self.HEAD_H + self.ROW_H / 2 + 4.5, tr("Add currencies in the Currencies tab."), font(12.5), INK3)
         p.end()
 
 
@@ -290,8 +291,8 @@ class RecentView(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
         theme.panel(p, QRectF(self.rect()))
-        theme.text(p, 16, 25, "Recent", font(13, QFont.Weight.Medium), INK)
-        label = "View all history"
+        theme.text(p, 16, 25, tr("Recent"), font(13, QFont.Weight.Medium), INK)
+        label = tr("View all history")
         f = font(12, QFont.Weight.Medium)
         lw = theme.text(p, w - 16, 25, label, f, theme.ACCENT_TEXT if self._hover_link == "history" else INK2, "r")
         self._link = QRectF(w - 16 - lw - 6, 8, lw + 12, 26)
@@ -300,14 +301,14 @@ class RecentView(QWidget):
         self._guide_link = QRectF()
         if not lines:
             base = self.HEAD_H + self.ROW_H / 2 + 5
-            gw = theme.text(p, w - 16, base, "How to use", f, theme.ACCENT_TEXT if self._hover_link == "guide" else INK2, "r")
+            gw = theme.text(p, w - 16, base, tr("How to use"), f, theme.ACCENT_TEXT if self._hover_link == "guide" else INK2, "r")
             self._guide_link = QRectF(w - 16 - gw - 6, base - 17, gw + 12, 24)
             f_empty = font(12.5)
-            empty = f"Hover an item in your shop and press {self._keys()}. Reprices show up here."
+            empty = tr("Hover an item in your shop and press {keys}. Reprices show up here.", keys=self._keys())
             empty = QFontMetricsF(f_empty).elidedText(empty, Qt.TextElideMode.ElideRight, w - 32 - gw - 16)
             theme.text(p, 16, base, empty, f_empty, INK3)
         now = time.time()
-        copied_note = f"copied \u00b7 now {self.c.key('rightclick_key')}, then {self.c.key('calcprice_key')}"
+        copied_note = tr("copied \u00b7 now {open_key}, then {reprice_key}", open_key=self.c.key("rightclick_key"), reprice_key=self.c.key("calcprice_key"))
         for i, ev in enumerate(lines):
             cy = self.HEAD_H + i * self.ROW_H + self.ROW_H / 2 + 4
             when = fmt_age(now - ev.at) if ev.at else ""
@@ -349,12 +350,12 @@ class UpdatedLabel(QWidget):
 
         """
         if self.c.refreshing:
-            return "Updating…"
+            return tr("Updating…")
         prices = self.c.prices
         if not prices.fetched_at:
-            return "Not updated yet"
+            return tr("Not updated yet")
         when = clock(prices.fetched_at)
-        return f"Updated {when}" if when else "Updated"
+        return tr("Updated {time}", time=when) if when else tr("Updated")
 
     def tone(self) -> QColor:
         """Return the dot colour.
@@ -379,9 +380,12 @@ class UpdatedLabel(QWidget):
         """
         prices = self.c.prices
         age = prices.age_seconds()
-        tip = f"poe.ninja prices for {prices.league}, downloaded {fmt_age(age)}." if age is not None and prices.fetched_at else "No prices downloaded yet."
+        if age is not None and prices.fetched_at:
+            tip = tr("poe.ninja prices for {league}, downloaded {age}.", league=prices.league, age=fmt_age(age))
+        else:
+            tip = tr("No prices downloaded yet.")
         if prices.fetch_failed:
-            tip += " The last download failed."
+            tip += " " + tr("The last download failed.")
         self.setToolTip(tip)
         p_font = font(12, tnum=True)
         self.setFixedWidth(int(QFontMetricsF(p_font).horizontalAdvance(self.text()) + 18))
@@ -515,10 +519,10 @@ class OverviewPage(Page):
             None
 
         """
-        super().__init__("Overview")
+        super().__init__(tr("Overview"))
         self.c = controller
-        self.refresh_button = button("Refresh prices", on_click=lambda: controller.refresh_prices(force=True))
-        self.refresh_button.setToolTip("Download the latest prices from poe.ninja")
+        self.refresh_button = button(tr("Refresh prices"), on_click=lambda: controller.refresh_prices(force=True))
+        self.refresh_button.setToolTip(tr("Download the latest prices from poe.ninja"))
         self.updated = UpdatedLabel(controller)
         self.header.addWidget(self.updated, 0, Qt.AlignmentFlag.AlignTop)
         self.header.addWidget(self.refresh_button, 0, Qt.AlignmentFlag.AlignTop)
@@ -533,13 +537,13 @@ class OverviewPage(Page):
         col.setSpacing(10)
         head = QVBoxLayout()
         head.setSpacing(2)
-        head.addWidget(Label("Try a price", size=13, weight=QFont.Weight.Medium))
+        head.addWidget(Label(tr("Try a price"), size=13, weight=QFont.Weight.Medium))
         self.try_hint = Label("", size=12, color=INK3)
         head.addWidget(self.try_hint)
         col.addLayout(head)
         line = QHBoxLayout()
         line.setSpacing(8)
-        line.addWidget(Label("Listed at", size=12.5, color=INK2))
+        line.addWidget(Label(tr("Listed at"), size=12.5, color=INK2))
         self.try_price = spin_box(1, 1, 999999)
         self.try_price.setFixedWidth(84)
         self.try_currency = CurrencyCombo(controller.icons, controller.ladder())
@@ -574,7 +578,7 @@ class OverviewPage(Page):
 
         """
         if field.startswith("keys."):
-            self.try_hint.setText(f"Type any price to see what {self.c.key('calcprice_key')} would change it to.")
+            self.try_hint.setText(tr("Type any price to see what {key} would change it to.", key=self.c.key("calcprice_key")))
             self.recent.update()
 
     def _on_refreshing(self, busy: bool) -> None:  # noqa: FBT001
@@ -588,7 +592,7 @@ class OverviewPage(Page):
 
         """
         self.refresh_button.setEnabled(not busy)
-        self.refresh_button.setText("Refreshing…" if busy else "Refresh prices")
+        self.refresh_button.setText(tr("Refreshing…") if busy else tr("Refresh prices"))
 
     def _on_prices(self) -> None:
         """Update the subtitle and the price tester after prices or settings change.
@@ -601,15 +605,19 @@ class OverviewPage(Page):
         league = self.c.settings_manager.settings.currency.active_league
         age = prices.age_seconds()
         if not prices.has_prices:
-            msg = f"No prices for {league} yet." + (" Couldn't reach poe.ninja." if prices.fetch_failed else "")
+            msg = tr("No prices for {league} yet.", league=league)
+            if prices.fetch_failed:
+                msg += " " + tr("Couldn't reach poe.ninja.")
             self.subtitle.setText(msg)
             self.subtitle.set_color(AMBER if prices.fetch_failed else INK3)
         elif prices.fetch_failed or prices.is_old():
-            reason = "Couldn't reach poe.ninja, so" if prices.fetch_failed else "Heads up:"
-            self.subtitle.setText(f"{reason} these {league} prices are from {fmt_age(age)}.")
+            if prices.fetch_failed:
+                self.subtitle.setText(tr("Couldn't reach poe.ninja, so these {league} prices are from {age}.", league=league, age=fmt_age(age)))
+            else:
+                self.subtitle.setText(tr("Heads up: these {league} prices are from {age}.", league=league, age=fmt_age(age)))
             self.subtitle.set_color(AMBER)
         else:
-            self.subtitle.setText(f"{league} prices from poe.ninja.")
+            self.subtitle.setText(tr("{league} prices from poe.ninja.", league=league))
             self.subtitle.set_color(INK3)
         selected = self.try_currency.current_currency()
         ladder = self.c.ladder()
@@ -626,21 +634,21 @@ class OverviewPage(Page):
         cur = self.try_currency.current_currency()
         price = self.try_price.value()
         if cur is None:
-            self.try_result.show_message("Pick a currency")
+            self.try_result.show_message(tr("Pick a currency"))
         elif not self.c.prices.has_prices:
-            self.try_result.show_message("Waiting for prices\u2026")
+            self.try_result.show_message(tr("Waiting for prices\u2026"))
         elif cur not in self.c.prices.currencies:
-            self.try_result.show_message(f"No price for {short_name(cur)} yet")
+            self.try_result.show_message(tr("No price for {currency} yet", currency=short_name(cur)))
         else:
             rp = self.c.preview_outcome(price, cur)
             priced = [cid for cid in self.c.ladder() if cid in self.c.prices.currencies]
             if isinstance(rp, logic.FloorStop):
-                self.try_result.show_message(f"Can't go lower: your floor is {rp.floor} {short_name(rp.currency)}")
+                self.try_result.show_message(tr("Can't go lower: your floor is {floor} {currency}", floor=rp.floor, currency=short_name(rp.currency)))
             elif rp is None and priced and cur == priced[-1]:
-                self.try_result.show_message(f"Can't go lower: {short_name(cur)} is your cheapest currency")
+                self.try_result.show_message(tr("Can't go lower: {currency} is your cheapest currency", currency=short_name(cur)))
             elif rp is None:
                 max_cut = self.c.settings_manager.settings.logic.max_actual_discount
-                self.try_result.show_message(f"Can't go lower within your {max_cut}% largest cut")
+                self.try_result.show_message(tr("Can't go lower within your {cut}% largest cut", cut=max_cut))
             else:
                 self.try_result.show_price(rp.price, rp.currency or cur, rp.cut_percent)
 

@@ -5,6 +5,7 @@ import logging
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QDoubleSpinBox
 
+from poemarcut.i18n import N_, tr
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.dev_mode import DevModePanel
 from poemarcut.ui.pages.base import Page
@@ -25,19 +26,19 @@ from poemarcut.ui.widgets import (
 logger = logging.getLogger(__name__)
 
 
+# (setting, label, hint); the texts are English, marked with N_ and shown through tr.
 HOTKEYS = (
-    ("copyitem_key", "Copy item", "Reads the hovered item's price and currency."),
-    ("rightclick_key", "Open price", "Right-clicks the item to open its price dialog."),
-    ("calcprice_key", "Reprice", "Pastes the new price, switches currency if needed, and confirms."),
-    ("enter_key", "Confirm", ""),  # hint set by HotkeysPage._update_confirm
-    ("stop_key", "Pause hotkeys", "Turns the hotkeys off. Switch them back on at the bottom of the sidebar."),
+    ("copyitem_key", N_("Copy item"), N_("Reads the hovered item's price and currency.")),
+    ("rightclick_key", N_("Open price"), N_("Right-clicks the item to open its price dialog.")),
+    ("calcprice_key", N_("Reprice"), N_("Pastes the new price, switches currency if needed, and confirms.")),
+    ("enter_key", N_("Confirm"), ""),  # hint set by HotkeysPage._update_confirm
+    ("stop_key", N_("Pause hotkeys"), N_("Turns the hotkeys off. Switch them back on at the bottom of the sidebar.")),
 )
 APP_KEYS = frozenset({"stop_key"})  # PoEMarcut's own keys, shown apart from the ones that act in the game
 
 
-HOTKEYS_SUBTITLE = (
-    "Hover an item in your shop, then press them in order. Keys only work while Path of Exile 2 is the active window. "
-    "Click a key to change it."
+HOTKEYS_SUBTITLE = N_(
+    "Hover an item in your shop, then press them in order. Keys only work while Path of Exile 2 is the active window. Click a key to change it."
 )
 
 
@@ -56,12 +57,12 @@ class HotkeysPage(Page):
             None
 
         """
-        super().__init__("Hotkeys", HOTKEYS_SUBTITLE)
-        self.guide_button = button("How to use", on_click=self.open_guide.emit)
+        super().__init__(tr("Hotkeys"), tr(HOTKEYS_SUBTITLE))
+        self.guide_button = button(tr("How to use"), on_click=self.open_guide.emit)
         self.header.addWidget(self.guide_button, 0, Qt.AlignmentFlag.AlignTop)
         sm = controller.settings_manager
         lg = sm.settings.logic
-        self.section("In the game")
+        self.section(tr("In the game"))
         keys = Panel()
         app_keys = Panel()
         self.fields: dict[str, HotkeyField] = {}
@@ -69,7 +70,7 @@ class HotkeysPage(Page):
         for name, label, hint in HOTKEYS:
             field = HotkeyField(getattr(sm.settings.keys, name))
             field.captured.connect(lambda value, n=name: self._save(sm, n, value))
-            self.rows[name] = (app_keys if name in APP_KEYS else keys).add_row(label, hint, field)
+            self.rows[name] = (app_keys if name in APP_KEYS else keys).add_row(tr(label), tr(hint) if hint else "", field)
             self.fields[name] = field
             if name == "calcprice_key":
                 self._add_reprice_options(keys, lg.enter_after_calcprice, lg.price_delay)
@@ -86,7 +87,7 @@ class HotkeysPage(Page):
         self.delay.valueChanged.connect(lambda v: save(price_delay=round(v, 2)))
         self._update_confirm()
         note = Label(
-            "Each key does one thing in the game, as GGG's third-party rules require, so copy, open and reprice stay separate.",
+            tr("Each key does one thing in the game, as GGG's third-party rules require, so copy, open and reprice stay separate."),
             size=12,
             color=INK3,
         )
@@ -95,7 +96,7 @@ class HotkeysPage(Page):
         self.add(note)
         self.section("PoEMarcut")
         self._add_show_window_key(sm, app_keys)
-        self.section("At your own risk")
+        self.section(tr("At your own risk"))
         self.dev = DevModePanel(controller, lambda value: self._save(sm, "combo_key", value))
         self.fields["combo_key"] = self.dev.key_field  # clash checks and outside changes, like the other keys
         self.add(self.dev)
@@ -115,11 +116,11 @@ class HotkeysPage(Page):
         """
         field = HotkeyField(sm.settings.keys.show_window_key)  # type: ignore[attr-defined]
         field.captured.connect(lambda value: self._save(sm, "show_window_key", value))
-        self.clear_show_window = button("Clear", on_click=lambda: self._save(sm, "show_window_key", ""))
-        self.clear_show_window.setToolTip("Turn the show window key off")
+        self.clear_show_window = button(tr("Clear"), on_click=lambda: self._save(sm, "show_window_key", ""))
+        self.clear_show_window.setToolTip(tr("Turn the show window key off"))
         self.rows["show_window_key"] = panel.add_row(
-            "Show PoEMarcut",
-            "Brings this window to the front from any app, the game included. Leave it unset if you don't need it.",
+            tr("Show PoEMarcut"),
+            tr("Brings this window to the front from any app, the game included. Leave it unset if you don't need it."),
             controls(self.clear_show_window, field),
         )
         self.fields["show_window_key"] = field
@@ -140,7 +141,7 @@ class HotkeysPage(Page):
         """
         self.enter_toggle = Toggle(checked=confirms)
         # Both rows are indented: options of the reprice key.
-        self.confirm_row = indent(panel.add_row("Reprice also confirms", "Presses Enter after pasting, so you don't need the Confirm key.", self.enter_toggle))
+        self.confirm_row = indent(panel.add_row(tr("Reprice also confirms"), tr("Presses Enter after pasting, so you don't need the Confirm key."), self.enter_toggle))
         self.delay = QDoubleSpinBox()
         self.delay.setRange(0.1, 5.0)
         self.delay.setSingleStep(0.05)
@@ -153,7 +154,7 @@ class HotkeysPage(Page):
         self.delay.setFixedWidth(92)
         self.delay.setKeyboardTracking(False)
         guard_wheel(self.delay)
-        self.delay_row = indent(panel.add_row("Paste delay", "Wait before pasting. Raise it if prices sometimes don't paste.", self.delay))
+        self.delay_row = indent(panel.add_row(tr("Paste delay"), tr("Wait before pasting. Raise it if prices sometimes don't paste."), self.delay))
 
     def _save(self, sm: object, name: str, value: str) -> None:
         """Save a new binding, refusing one that another hotkey already uses.
@@ -170,11 +171,11 @@ class HotkeysPage(Page):
         keys = sm.settings.keys.model_dump()  # type: ignore[attr-defined]
         clash = next((n for n, v in keys.items() if v == value and n != name), None) if value else None
         if clash is not None:
-            self.subtitle.setText(f"{value.upper()} is already used. Pick another key.")
+            self.subtitle.setText(tr("{key} is already used. Pick another key.", key=value.upper()))
             self.subtitle.set_color(DANGER)
             self.fields[name].set_key(keys[name])
             return
-        self.subtitle.setText(HOTKEYS_SUBTITLE)
+        self.subtitle.setText(tr(HOTKEYS_SUBTITLE))
         self.subtitle.set_color(INK3)
         sm.update("keys", **{name: value})  # type: ignore[attr-defined]
 
@@ -211,18 +212,18 @@ class HotkeysPage(Page):
         row = self.rows["enter_key"]
         field = self.fields["enter_key"]
         if f3_confirms:
-            row.hint.setText(f"Not needed: {key_label(keys.calcprice_key)} already presses Enter (\u201cReprice also confirms\u201d is on).")
-            field.setToolTip("Off while \u201cReprice also confirms\u201d is on.")
+            row.hint.setText(tr("Not needed: {key} already presses Enter (\u201cReprice also confirms\u201d is on).", key=key_label(keys.calcprice_key)))
+            field.setToolTip(tr("Off while \u201cReprice also confirms\u201d is on."))
         else:
-            row.hint.setText("Presses Enter in the price dialog to save the new price.")
-            field.setToolTip("Click, then press the new key. Esc cancels.")
+            row.hint.setText(tr("Presses Enter in the price dialog to save the new price."))
+            field.setToolTip(tr("Click, then press the new key. Esc cancels."))
         row.hint.setVisible(True)
         field.setEnabled(not f3_confirms)
         row.label.set_color(INK3 if f3_confirms else INK)
         self.rows["calcprice_key"].hint.setText(
-            "Pastes the new price, switches currency if needed, and confirms."
+            tr("Pastes the new price, switches currency if needed, and confirms.")
             if f3_confirms
-            else "Pastes the new price and switches currency if needed."
+            else tr("Pastes the new price and switches currency if needed.")
         )
 
 

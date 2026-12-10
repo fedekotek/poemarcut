@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QWidget
 
+from poemarcut.i18n import N_, tr
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.pages import Page
@@ -38,12 +39,12 @@ class PageSpec:
     """One page of the window: its id, its sidebar label and group, and how to make it."""
 
     id: str  # names the page for MainWindow.open_page and picks its sidebar icon
-    label: str
+    label: str  # English, marked with N_; the sidebar shows tr(label)
     section: str  # "main", "settings" (under the "Settings" heading) or "help" (set apart at the end)
     factory: Callable[[Controller], Page]
 
 
-SECTION_LABELS = {"settings": "Settings"}  # sidebar groups with a heading; the others are set apart by a small gap
+SECTION_LABELS = {"settings": N_("Settings")}  # sidebar groups with a heading; the others are set apart by a small gap
 
 
 def grain_tile() -> QPixmap:
@@ -317,7 +318,7 @@ class Sidebar(QWidget):
         self._hover: int | None = None
         self.toggle = Toggle(checked=controller.hotkeys_enabled)
         self.toggle.setParent(self)
-        self.toggle.setToolTip("Turn the hotkeys on or off")
+        self.toggle.setToolTip(tr("Turn the hotkeys on or off"))
         self.toggle.toggled.connect(lambda on: controller.set_hotkeys(enabled=on))
         controller.hotkeys_changed.connect(self._on_hotkeys)
         controller.game_running_changed.connect(lambda _running: self.update())
@@ -337,6 +338,15 @@ class Sidebar(QWidget):
         """
         self.toggle.set_checked_quietly(enabled)
         self.update()
+
+    def labels(self) -> list[str]:
+        """Return the page names as the sidebar shows them, in the window's language.
+
+        Returns:
+            list[str]: e.g. ["Overview", "History", ...].
+
+        """
+        return [tr(spec.label) for spec in self.specs]
 
     def _item_rects(self) -> list[QRectF]:
         """Return the clickable rectangle of each page item.
@@ -489,9 +499,9 @@ class Sidebar(QWidget):
         previous: str | None = None
         for spec, r in zip(self.specs, rects, strict=True):
             if spec.section != previous and spec.section in SECTION_LABELS:
-                theme.text(p, 22, r.top() - 11, SECTION_LABELS[spec.section], font(11.5, QFont.Weight.Medium), INK3)
+                theme.text(p, 22, r.top() - 11, tr(SECTION_LABELS[spec.section]), font(11.5, QFont.Weight.Medium), INK3)
             previous = spec.section
-        for i, (spec, r) in enumerate(zip(self.specs, rects, strict=True)):
+        for i, (spec, r, label) in enumerate(zip(self.specs, rects, self.labels(), strict=True)):
             active = i == self.current
             if active:
                 theme.rrect(p, r, 8, theme.tint(14), HAIR)
@@ -499,7 +509,7 @@ class Sidebar(QWidget):
                 theme.rrect(p, r, 8, theme.tint(7))
             draw_nav_icon(p, spec.id, r.left() + 11, r.top() + 9, theme.ACCENT_TEXT if active else INK3)
             weight = QFont.Weight.Medium if active else QFont.Weight.Normal
-            lw = theme.text(p, r.left() + 34, r.top() + 21, spec.label, font(13, weight), INK if active else INK2)
+            lw = theme.text(p, r.left() + 34, r.top() + 21, label, font(13, weight), INK if active else INK2)
             if spec.id == "about" and self.update_ready:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(LIVE)
@@ -539,13 +549,13 @@ class Sidebar(QWidget):
 
         """
         if self.dev_mode_on():
-            return "Hotkeys on", "Dev mode on"
+            return tr("Hotkeys on"), tr("Dev mode on")
         if self.c.hotkeys_enabled:
             if not self.c.game_running:
-                return "Waiting for PoE2", "Hotkeys on"
+                return tr("Waiting for PoE2"), tr("Hotkeys on")
             stop = self.c.key("stop_key")
-            return "Hotkeys on", f"{stop} to pause" if stop else "Switch off to pause"
-        return "Hotkeys paused", "Switch on to use"
+            return tr("Hotkeys on"), tr("{key} to pause", key=stop) if stop else tr("Switch off to pause")
+        return tr("Hotkeys paused"), tr("Switch on to use")
 
     def status_dot(self) -> tuple[QColor, bool]:
         """Return the hotkey card's dot colour and whether it glows.

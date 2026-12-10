@@ -18,6 +18,7 @@ from poemarcut import currency, focus, keyboard, logic, settings, update
 from poemarcut.currency import PriceData
 from poemarcut.history import Entry, History
 from poemarcut.hotkeys import key_label
+from poemarcut.i18n import N_, tr, trn
 from poemarcut.keyboard import HotkeyEvent
 from poemarcut.ui.fmt import clock, fmt_age
 from poemarcut.ui.widgets import IconStore
@@ -32,8 +33,8 @@ VALUE_UNIT = "divine"  # history values are stored in divines
 GAME_CHECK_MS = 5000  # how often to look for a running PoE2 client, for the sidebar's status
 PRICE_CHECK_MS = 60_000  # how often to check whether the prices are older than currency.REFRESH_AFTER_S
 UPDATE_PROGRESS_STEP = 512 * 1024  # report download progress about every half megabyte
-UPDATE_DOWNLOAD_FAILED = "Couldn't download the update. Opening the release page instead."
-UPDATE_INSTALL_FAILED = "Couldn't start the update. Opening the release page instead."
+UPDATE_DOWNLOAD_FAILED = N_("Couldn't download the update. Opening the release page instead.")
+UPDATE_INSTALL_FAILED = N_("Couldn't start the update. Opening the release page instead.")
 
 
 def pick_current_league(leagues: Sequence[str]) -> str | None:
@@ -67,12 +68,14 @@ def refresh_message(data: PriceData) -> tuple[str, str]:
     """
     if data.fetch_failed:
         if data.has_prices:
-            return f"Couldn't reach poe.ninja. Still using prices from {fmt_age(data.age_seconds())}.", "warn"
-        return "Couldn't reach poe.ninja. No prices yet, try again in a minute.", "warn"
+            return tr("Couldn't reach poe.ninja. Still using prices from {age}.", age=fmt_age(data.age_seconds())), "warn"
+        return tr("Couldn't reach poe.ninja. No prices yet, try again in a minute."), "warn"
     if not data.has_prices:
-        return f"poe.ninja has no prices for {data.league} yet.", "warn"
+        return tr("poe.ninja has no prices for {league} yet.", league=data.league), "warn"
     when = clock(data.fetched_at)
-    return f"Prices updated{' at ' + when if when else ''} \u00b7 {data.league} \u00b7 {len(data.currencies)} currencies", "ok"
+    updated = tr("Prices updated at {time}", time=when) if when else tr("Prices updated")
+    count = trn("{n} currency", "{n} currencies", len(data.currencies))
+    return f"{updated} \u00b7 {data.league} \u00b7 {count}", "ok"
 
 
 class Controller(QObject):
@@ -452,7 +455,7 @@ class Controller(QObject):
                 self._auto_league = False
         self.leagues_changed.emit(merged)
         if picked is not None:
-            self.notify.emit(f"Using {picked} prices, the current league. You can change the league any time.", "ok")
+            self.notify.emit(tr("Using {league} prices, the current league. You can change the league any time.", league=picked), "ok")
 
     def choose_league(self, name: str) -> None:
         """Use a league the user picked (and stop picking one for them).
@@ -598,7 +601,7 @@ class Controller(QObject):
             update.launch_installer(Path(path))
         except (OSError, update.UpdateError):
             logger.exception("Couldn't start the update script")
-            self._update_failed(UPDATE_INSTALL_FAILED)
+            self._update_failed(tr(UPDATE_INSTALL_FAILED))
             return
         self.restarting_for_update = True
         self.update_download_finished.emit(path)
@@ -614,7 +617,7 @@ class Controller(QObject):
 
         """
         logger.info("Falling back to the release page: %s", reason)
-        self._update_failed(UPDATE_DOWNLOAD_FAILED)
+        self._update_failed(tr(UPDATE_DOWNLOAD_FAILED))
 
     def _update_failed(self, message: str) -> None:
         """Record and announce that the update couldn't be installed from the app.
@@ -791,7 +794,7 @@ class Controller(QObject):
         """
         self.history.clear()
         self.history_changed.emit()
-        self.notify.emit("History cleared.", "ok")
+        self.notify.emit(tr("History cleared."), "ok")
 
     def export_history(self, path: Path) -> None:
         """Save the history as CSV.
@@ -804,7 +807,7 @@ class Controller(QObject):
 
         """
         self.history.export_csv(path)
-        self.notify.emit(f"Saved {len(self.history.entries)} reprices to {path.name}.", "ok")
+        self.notify.emit(trn("Saved {n} reprice to {file}.", "Saved {n} reprices to {file}.", len(self.history.entries), file=path.name), "ok")
 
     def key(self, name: str) -> str:
         """Return a hotkey's display label, e.g. "F3" for "calcprice_key".

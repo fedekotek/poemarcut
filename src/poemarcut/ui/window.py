@@ -32,8 +32,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from poemarcut import focus, settings, sound
+from poemarcut import focus, restart, settings, sound
+from poemarcut.i18n import N_, tr
 from poemarcut.keyboard import HotkeyEvent
+from poemarcut.single_instance import SingleInstance
 from poemarcut.ui import theme
 from poemarcut.ui.about_page import AboutPage
 from poemarcut.ui.appearance_page import AppearancePage
@@ -75,15 +77,15 @@ MIN_SIZE = QSize(780, 560)
 
 # The window's pages in sidebar order: the one place that order lives.
 PAGES: tuple[PageSpec, ...] = (
-    PageSpec("overview", "Overview", "main", OverviewPage),
-    PageSpec("history", "History", "main", HistoryPage),
-    PageSpec("pricing", "Pricing", "settings", PricingPage),
-    PageSpec("currencies", "Currencies", "settings", CurrenciesPage),
-    PageSpec("hotkeys", "Hotkeys", "settings", HotkeysPage),
-    PageSpec("general", "General", "settings", WindowPage),
-    PageSpec("appearance", "Appearance", "settings", AppearancePage),
-    PageSpec("guide", "Guide", "help", GuidePage),
-    PageSpec("about", "About", "help", AboutPage),
+    PageSpec("overview", N_("Overview"), "main", OverviewPage),
+    PageSpec("history", N_("History"), "main", HistoryPage),
+    PageSpec("pricing", N_("Pricing"), "settings", PricingPage),
+    PageSpec("currencies", N_("Currencies"), "settings", CurrenciesPage),
+    PageSpec("hotkeys", N_("Hotkeys"), "settings", HotkeysPage),
+    PageSpec("general", N_("General"), "settings", WindowPage),
+    PageSpec("appearance", N_("Appearance"), "settings", AppearancePage),
+    PageSpec("guide", N_("Guide"), "help", GuidePage),
+    PageSpec("about", N_("About"), "help", AboutPage),
 )
 
 
@@ -92,11 +94,12 @@ class MainWindow(QWidget):
 
     SUMMARY_MS = 3000  # how long the session summary shows before the app quits (tests set 0)
 
-    def __init__(self, controller: Controller) -> None:  # noqa: PLR0915
+    def __init__(self, controller: Controller, *, instance: SingleInstance | None = None) -> None:  # noqa: PLR0915
         """Create the window and its pages.
 
         Args:
             controller (Controller): App state.
+            instance (SingleInstance | None): The single-instance lock, released by `restart` before the new copy starts.
 
         Returns:
             None
@@ -104,6 +107,7 @@ class MainWindow(QWidget):
         """
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.c = controller
+        self.instance = instance
         self.sm = controller.settings_manager
         self.setWindowTitle("PoEMarcut")
         self.setWindowIcon(app_icon())
@@ -158,6 +162,7 @@ class MainWindow(QWidget):
         self.hotkeys.open_guide.connect(self.open_guide)
         self.sidebar.dev_mode_clicked.connect(self.show_dev_mode)
         self.guide.finished.connect(lambda: self.open_page("overview"))
+        self.appearance.restart_requested.connect(self.restart)
         controller.notify.connect(self.snackbar.show_message)
         controller.update_available.connect(lambda _v: self.sidebar.set_update_ready())
         controller.event_received.connect(self._on_event)
@@ -273,21 +278,21 @@ class MainWindow(QWidget):
 
         """
         menu = QMenu(self)  # styled by the app style sheet (theme.style_sheet), separators included
-        self.tray_open = menu.addAction("Open PoEMarcut")
+        self.tray_open = menu.addAction(tr("Open PoEMarcut"))
         self.tray_open.triggered.connect(self.restore)
         menu.addSeparator()
-        self.tray_hotkeys = menu.addAction("Hotkeys on")
+        self.tray_hotkeys = menu.addAction(tr("Hotkeys on"))
         self.tray_hotkeys.setCheckable(True)
         self.tray_hotkeys.setChecked(self.c.hotkeys_enabled)
         # `triggered` only fires for the user's clicks, so setting the check to follow the app doesn't loop back.
         self.tray_hotkeys.triggered.connect(lambda on: self.c.set_hotkeys(enabled=on))
         self.c.hotkeys_changed.connect(self.tray_hotkeys.setChecked)
-        self.tray_dev = menu.addAction("Developer mode")
+        self.tray_dev = menu.addAction(tr("Developer mode"))
         self.tray_dev.setCheckable(True)
         self.tray_dev.setChecked(bool(self.sm.settings.logic.dev_mode))
         self.tray_dev.triggered.connect(self._on_tray_dev_mode)
         menu.addSeparator()
-        self.tray_quit = menu.addAction("Quit")
+        self.tray_quit = menu.addAction(tr("Quit"))
         self.tray_quit.triggered.connect(self.quit)
         return menu
 
@@ -435,7 +440,7 @@ class MainWindow(QWidget):
         Calling it again while quitting does nothing.
 
         Args:
-            summary (bool): Show the session summary first (False when restarting for an update).
+            summary (bool): Show the session summary first (False when restarting for an update or a new language).
 
         Returns:
             None
@@ -457,6 +462,29 @@ class MainWindow(QWidget):
         self.hide()
         self.summary.show_stats(stats, area)
         self._quit_timer.start(self.SUMMARY_MS)
+
+    def restart(self) -> bool:
+        """Start a new copy of the app and quit this one, e.g. to show a new language.
+
+        The hotkeys go off first and the lock is released (`restart.start_new_copy`), so the two copies never
+        both listen to the keyboard. If the new copy can't start, this one carries on as it was.
+
+        Returns:
+            bool: True if the new copy started and this one is quitting.
+
+        """
+        if self._quitting:
+            return False
+        hotkeys_on = self.c.hotkeys_enabled
+        self.c.set_hotkeys(enabled=False)
+        self._save_geometry()  # before the new copy reads the settings, so it opens where this window is
+        if not restart.start_new_copy(self.instance):
+            if hotkeys_on:
+                self.c.set_hotkeys(enabled=True)
+            self.snackbar.show_message(tr("Couldn't restart. Close PoEMarcut and open it again."), "warn")
+            return False
+        self.quit(summary=False)
+        return True
 
     def _summary_area(self) -> QRect:
         """Return the screen area for the quit summary: the screen with the tray icon, else the window's.
