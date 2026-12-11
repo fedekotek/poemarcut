@@ -35,7 +35,8 @@ PoEMarcut does the maths instead. Hover an item, press F1, F2, F3, and its price
 3. For each item: hover it in your merchant tab, then
    - `F1` copies its price and currency (nothing shows in game),
    - `F2` opens its price dialog (a right-click works too),
-   - `F3` types the new price, switches currency if it should, and confirms.
+   - `F3` types the new price and switches currency if it should,
+   - `F4` confirms it (Enter works too).
 
 A small note by the cursor tells you what F1 copied and what F3 did. Once an item has been lowered before, it also says how often ("lowered 3 times", in amber from the third time), so you can see what isn't selling before you cut it again.
 
@@ -75,7 +76,7 @@ Why only round numbers: large field studies find that buyers react to the *leftm
 
 Playing more than one league? Turn on **Separate settings for each league**, and each league keeps its own Pricing settings and currency list.
 
-**Hotkeys** has the game keys (copy, open, reprice, confirm) and PoEMarcut's own keys: pause, and an optional **Show PoEMarcut** key that brings the window to the front from anywhere, the game included. If you'd rather press Enter yourself, turn off **Reprice also confirms** and use `F4` after F3. A second F3 within 0.6 s is ignored, so a double tap can't cut twice.
+**Hotkeys** has the game keys (copy, open, reprice, confirm) and PoEMarcut's own keys: pause, and an optional **Show PoEMarcut** key that brings the window to the front from anywhere, the game included. To save a key press, turn on **Reprice also confirms** and F3 presses Enter for you. It's off by default so each key does as little as possible. A second F3 within 0.6 s is ignored, so a double tap can't cut twice.
 
 **General** covers start-up (start with Windows, start in the tray), the window (always on top, minimize to tray), feedback (pop-ups, and optional sounds for when pop-ups can't show over a fullscreen game), and sharing: **Export…** saves your pricing, currencies, hotkeys and window choices to a file a friend can **Import…**. League, delays and start-up are never in that file.
 

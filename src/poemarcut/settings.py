@@ -223,7 +223,7 @@ class LogicSettings(PricingSettings):
     """How F3 works out the new price, and how the reprice keys behave."""
 
     enter_after_calcprice: bool = Field(
-        default=True,
+        default=False,
         description="Press Enter after pasting the new price, so F3 also confirms it",
     )
     require_copy: bool = Field(

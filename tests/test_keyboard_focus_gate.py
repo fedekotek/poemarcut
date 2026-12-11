@@ -61,7 +61,17 @@ def test_authorized_focus_allows_calcprice_to_proceed(monkeypatch: pytest.Monkey
     assert game.hotkeys[0] == ("ctrl", "c")
     assert game.clipboard_reads == 1
     assert game.pasted == ["90"]
-    assert game.presses == ["enter"]  # "Reprice also confirms" is on by default; the fake caught the Enter
+    assert game.presses == []  # "Reprice also confirms" is off by default, so F3 doesn't press Enter
+
+
+def test_confirm_key_presses_enter_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    game = FakeGame(monkeypatch, item_text="", dialog_price="100")
+    game.dialog_open = True
+
+    keyboard.on_release(key=Key.f4)
+
+    assert game.presses == ["enter"]
+    assert (game.hotkeys, game.clipboard_reads, game.pasted) == ([], 0, [])
 
 
 def test_other_keys_never_check_the_active_window(monkeypatch: pytest.MonkeyPatch) -> None:

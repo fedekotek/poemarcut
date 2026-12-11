@@ -29,7 +29,7 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
 - `src/poemarcut/keyboard.py` — pynput listener; `on_release` matches the key to a hotkey first (other keys
   return at once), then checks `focus.is_poe_game_window()` and dispatches on a single worker thread:
   F1 copy item (ctrl+c → parse price/currency), F2 right-click (open price dialog), F3 calc + paste new
-  price (+ optional enter; a second F3 within 0.6 s is ignored; with `LogicSettings.require_copy`, on by default, F3
+  price (+ Enter only if `LogicSettings.enter_after_calcprice` is on, off by default since 0.8.1; a second F3 within 0.6 s is ignored; with `LogicSettings.require_copy`, on by default, F3
   sends nothing to the game until F1 copied the item), F4 enter, F6 stop,
   show-window key (no focus gate, never touches the game). F3 uses one settings snapshot and cached prices
   (`currency.cached_prices`), never a download. Reports what happened to the GUI as `HotkeyEvent`s.
