@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication
 from poemarcut import focus, settings
 from poemarcut.ui import theme
 from poemarcut.ui.controller import GAME_CHECK_MS, Controller
-from poemarcut.ui.theme import AMBER, INK2, INK3, LIVE
+from poemarcut.ui.theme import INK2, INK3, LIVE
 from poemarcut.ui.window import MainWindow
 from tests.test_ui import sm  # noqa: F401  (fixture)
 
@@ -79,13 +79,6 @@ def test_card_waits_for_the_game_with_a_grey_dot(win: MainWindow) -> None:
     assert win.sidebar.status_dot() == (INK3, False)
 
 
-def test_dev_mode_amber_wins_over_waiting(win: MainWindow) -> None:
-    win.c._set_game_running(running=False)
-    win.sm.update("logic", dev_mode=True)
-    assert win.sidebar.status_text() == ("Hotkeys on", "Dev mode on")
-    assert win.sidebar.status_dot() == (AMBER, True)
-
-
 def test_card_repaints_when_the_game_starts(win: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     monkeypatch.setattr(win.sidebar, "update", lambda: calls.append(1))
@@ -109,16 +102,14 @@ def test_card_text_stops_before_the_toggle(win: MainWindow, monkeypatch: pytest.
         return adv
 
     monkeypatch.setattr(theme, "text", spy)
-    states = [  # name, game running, dev mode, hotkeys on, stop key
-        ("on", True, False, True, "f6"),
-        ("waiting", False, False, True, "f6"),
-        ("dev", True, True, True, "f6"),
-        ("paused", True, False, False, "f6"),
-        ("long key", True, False, True, "scroll_lock"),
+    states = [  # name, game running, hotkeys on, stop key
+        ("on", True, True, "f6"),
+        ("waiting", False, True, "f6"),
+        ("paused", True, False, "f6"),
+        ("long key", True, True, "scroll_lock"),
     ]
-    for name, game, dev, on, key in states:
+    for name, game, on, key in states:
         win.c._set_game_running(running=game)
-        win.sm.update("logic", dev_mode=dev)
         win.sm.update("keys", stop_key=key)
         win.c._set_hotkeys_state(enabled=on)
         rights.clear()

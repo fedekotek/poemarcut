@@ -5,7 +5,7 @@ import logging
 import pytest
 from pynput.keyboard import Key
 
-from poemarcut import keyboard, settings
+from poemarcut import keyboard
 from tests.test_keyboard_currency_switch import FakeGame, _item
 
 
@@ -83,30 +83,3 @@ def test_another_hotkey_in_between_is_not_a_double_tap(monkeypatch: pytest.Monke
     _open_and_reprice(game)  # a fast player on the next item: F1, F2, F3 within the window
 
     assert game.pasted == ["90", "90"]
-
-
-def test_double_tap_on_the_dev_mode_combo_key_cuts_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    game = FakeGame(monkeypatch, item_text=_item("1 divine"), dialog_price="1")
-    settings.settings_manager.settings.logic.dev_mode = True  # type: ignore[attr-defined]
-    clock = _Clock(monkeypatch)
-
-    keyboard.on_release(key=Key.f5)
-    game.dialog_open = False  # Enter closed the dialog, so a second press would copy, open and cut again
-    clock.now += 0.2
-    keyboard.on_release(key=Key.f5)
-
-    assert game.pasted == ["27"]
-    assert [e.kind for e in game.events] == ["copied", "repriced"]
-
-
-def test_reprice_then_combo_key_at_once_is_one_cut(monkeypatch: pytest.MonkeyPatch) -> None:
-    game = FakeGame(monkeypatch, item_text=_item("100 chaos"), dialog_price="100")
-    settings.settings_manager.settings.logic.dev_mode = True  # type: ignore[attr-defined]
-    clock = _Clock(monkeypatch)
-
-    _open_and_reprice(game)
-    game.dialog_open = False
-    clock.now += 0.2
-    keyboard.on_release(key=Key.f5)  # both keys cut a price, so they share the guard
-
-    assert game.pasted == ["90"]

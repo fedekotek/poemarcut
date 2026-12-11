@@ -1,4 +1,4 @@
-"""The Hotkeys page: key bindings, the reprice key's options, PoEMarcut's own keys and developer mode."""
+"""The Hotkeys page: key bindings, the reprice key's options and PoEMarcut's own keys."""
 
 import logging
 
@@ -7,7 +7,6 @@ from PyQt6.QtWidgets import QDoubleSpinBox
 
 from poemarcut.i18n import N_, tr
 from poemarcut.ui.controller import Controller
-from poemarcut.ui.dev_mode import DevModePanel
 from poemarcut.ui.pages.base import Page
 from poemarcut.ui.theme import DANGER, INK, INK3, font
 from poemarcut.ui.widgets import (
@@ -98,10 +97,6 @@ class HotkeysPage(Page):
         self.add(note)
         self.section("PoEMarcut")
         self._add_show_window_key(sm, app_keys)
-        self.section(tr("At your own risk"))
-        self.dev = DevModePanel(controller, lambda value: self._save(sm, "combo_key", value))
-        self.fields["combo_key"] = self.dev.key_field  # clash checks and outside changes, like the other keys
-        self.add(self.dev)
         self.finish()
         sm.settings_changed.connect(self._on_setting)
 

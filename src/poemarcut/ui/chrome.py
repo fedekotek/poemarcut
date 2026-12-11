@@ -27,7 +27,7 @@ from poemarcut.i18n import N_, tr
 from poemarcut.ui import theme
 from poemarcut.ui.controller import Controller
 from poemarcut.ui.pages import Page
-from poemarcut.ui.theme import AMBER, HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
+from poemarcut.ui.theme import HAIR, INK, INK2, INK3, LIVE, WIN, font, hline
 from poemarcut.ui.widgets import Toggle
 
 TITLE_H = 44
@@ -338,7 +338,6 @@ class Sidebar(QWidget):
     """Page navigation and the hotkeys on/off card."""
 
     page_selected = pyqtSignal(int)
-    dev_mode_clicked = pyqtSignal()
 
     ITEM_H = 32
     ITEM_GAP = 4
@@ -369,7 +368,7 @@ class Sidebar(QWidget):
         controller.hotkeys_changed.connect(self._on_hotkeys)
         controller.game_running_changed.connect(lambda _running: self.update())
         controller.settings_manager.settings_changed.connect(
-            lambda field, _v: self.update() if field.startswith("keys.") or field == "logic.dev_mode" else None
+            lambda field, _v: self.update() if field.startswith("keys.") else None
         )
 
     def _on_hotkeys(self, enabled: bool) -> None:  # noqa: FBT001
@@ -517,17 +516,6 @@ class Sidebar(QWidget):
         index = self._index_at(event.position())
         if index is not None:
             self.page_selected.emit(index)
-        elif self.dev_mode_on() and self._card_rect().contains(event.position()) and not self.toggle.geometry().contains(event.position().toPoint()):
-            self.dev_mode_clicked.emit()
-
-    def dev_mode_on(self) -> bool:
-        """Whether developer mode's one-key reprice is live (on, with the hotkeys on).
-
-        Returns:
-            bool: True while the card shows the developer mode warning.
-
-        """
-        return self.c.hotkeys_enabled and bool(self.c.settings_manager.settings.logic.dev_mode)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:  # noqa: N802
         """Paint the sidebar.
@@ -563,7 +551,6 @@ class Sidebar(QWidget):
 
         card = self._card_rect()
         theme.rrect(p, card, 10, theme.tint(8), HAIR)
-        dev = self.dev_mode_on()
         accent, glow = self.status_dot()
         dot = QPointF(card.left() + 16, card.top() + 18)
         if glow:
@@ -580,11 +567,11 @@ class Sidebar(QWidget):
         left = card.left() + 27
         room = max(0.0, self.toggle.geometry().left() - 8 - left)  # the text stops before the toggle
         f_title = font(12.5, QFont.Weight.Medium)
-        f_sub = font(11.5, QFont.Weight.Medium if dev else QFont.Weight.Normal)
+        f_sub = font(11.5)
         title = QFontMetricsF(f_title).elidedText(title, Qt.TextElideMode.ElideRight, room)
         sub = QFontMetricsF(f_sub).elidedText(sub, Qt.TextElideMode.ElideRight, room)
         theme.text(p, left, card.top() + 22, title, f_title, INK)
-        theme.text(p, left, card.top() + 38, sub, f_sub, AMBER if dev else INK3)
+        theme.text(p, left, card.top() + 38, sub, f_sub, INK3)
         p.end()
 
     def status_text(self) -> tuple[str, str]:
@@ -594,8 +581,6 @@ class Sidebar(QWidget):
             tuple[str, str]: Title and sub line, e.g. ("Hotkeys on", "F6 to pause").
 
         """
-        if self.dev_mode_on():
-            return tr("Hotkeys on"), tr("Dev mode on")
         if self.c.hotkeys_enabled:
             if not self.c.game_running:
                 return tr("Waiting for PoE2"), tr("Hotkeys on")
@@ -607,13 +592,10 @@ class Sidebar(QWidget):
         """Return the hotkey card's dot colour and whether it glows.
 
         Returns:
-            tuple[QColor, bool]: Amber while developer mode is live (one key breaks GGG's one-action
-            rule), green while the hotkeys are on and the game runs, grey while waiting for the game
-            (lighter) or paused.
+            tuple[QColor, bool]: Green while the hotkeys are on and the game runs, grey while waiting
+            for the game (lighter) or paused.
 
         """
-        if self.dev_mode_on():
-            return AMBER, True
         if not self.c.hotkeys_enabled:
             return INK3, False
         if not self.c.game_running:

@@ -22,16 +22,15 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   - `pages/` — `base.py` (`Page`, `section()` headings), `overview.py`, `pricing.py`, `currencies.py`,
     `hotkeys.py`, `general.py` (`WindowPage`, shown as "General"). Re-exported from `pages/__init__.py`.
   - `history_page.py` (+ `week_view.py`), `guide_page.py` (animated walkthrough), `appearance_page.py`,
-    `about_page.py` (update check, links, GGG policy quotes; keep the quotes verbatim), `dev_mode.py`
-    (developer mode panel and confirm dialog), `toast.py` (pop-up after F1/F3, quit summary), `snackbar.py`,
+    `about_page.py` (update check, links, GGG policy quotes; keep the quotes verbatim), `toast.py` (pop-up after F1/F3, quit summary), `snackbar.py`,
     `stats.py` (stat tiles), `fmt.py`.
 - `src/poemarcut/history.py` — every F3 reprice appended to `history.jsonl` (`History`, `Entry` incl. the copied
   `item_text` shown as a tooltip, `remove()`, `Stats`, `week()`). Rows are drawn by `ui/stats.py` (`draw_entry_row`, `RowHover`).
 - `src/poemarcut/keyboard.py` — pynput listener; `on_release` matches the key to a hotkey first (other keys
   return at once), then checks `focus.is_poe_game_window()` and dispatches on a single worker thread:
   F1 copy item (ctrl+c → parse price/currency), F2 right-click (open price dialog), F3 calc + paste new
-  price (+ optional enter; a second F3 within 0.6 s is ignored; with `LogicSettings.require_copy`, on by default, F3
-  sends nothing to the game until F1 copied the item), F4 enter, F6 stop, F5 dev combo (opt-in),
+  price (+ Enter only if `LogicSettings.enter_after_calcprice` is on, off by default since 0.8.1; a second F3 within 0.6 s is ignored; with `LogicSettings.require_copy`, on by default, F3
+  sends nothing to the game until F1 copied the item), F4 enter, F6 stop,
   show-window key (no focus gate, never touches the game). F3 uses one settings snapshot and cached prices
   (`currency.cached_prices`), never a download. Reports what happened to the GUI as `HotkeyEvent`s.
 - `src/poemarcut/hotkeys.py` — key parsing and `key_label` (one display name for keys everywhere); no Qt.
@@ -56,7 +55,7 @@ a single `.exe` with PyInstaller (locally, or by `.github/workflows/build.yml` o
   (`get_settings_manager()`, `settings.settings_manager` via module `__getattr__`); `migrate_legacy` converts
   old PoE1/PoE2 files; a broken file is backed up as `settings.yaml.bad-<time>`;
   `SettingsManager.update(section, **changes)` validates, saves atomically and emits `settings_changed`.
-  `SHARED_FIELDS` is the allow-list for export/import (never league, delays, start-up or dev mode).
+  `SHARED_FIELDS` is the allow-list for export/import (never league, delays or start-up).
   Per-league profiles swap `PricingSettings` + currency list on league change when enabled.
 - `src/poemarcut/paths.py` — per-user folder `%APPDATA%\PoEMarcut` (settings, cache, icons, log, history);
   `POEMARCUT_HOME` overrides it (tests set it in `conftest.py`); `write_text_atomic`.
@@ -104,11 +103,10 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
 - The controller's 5 s game check timer only lists process names (`focus.is_poe_running`) for the sidebar
   status, and its price timer only talks to poe.ninja; neither touches the game, so they aren't game actions.
   Keep it that way (no window, screen or memory access).
-- **Developer mode** (`LogicSettings.dev_mode`, `KeySettings.combo_key`, `keyboard._handle_dev_combo`) is the one
-  deliberate exception, added at the user's request: F5 does copy + right-click + reprice in one press. It must
-  stay **off by default**, behind the confirm dialog quoting GGG's rule, with the sidebar/About warning while on.
-  Never turn it on by default, never extend it (no repeat, no auto-trigger), and keep the normal keys compliant
-  in every mode. `tests/test_dev_mode.py` asserts the combo key does nothing while it's off.
+- **No exceptions.** 0.8.x had an opt-in "developer mode" (one key did copy + right-click + reprice); it broke
+  the rules above and was removed in 0.8.1 at the user's request. Don't bring it back in any form (no combo key,
+  no "at your own risk" toggle, no private build). `tests/test_no_dev_mode.py` keeps it gone; old settings files
+  with `dev_mode`/`combo_key` still load (unknown keys are ignored).
 
 ## Conventions
 - Lint/format: `ruff check src tests` (config in pyproject: `select = ALL` minus E501/COM812/CPY001/D203/D213,
@@ -120,7 +118,7 @@ https://www.pathofexile.com/developer/docs#policy — breaking it risks account 
 - User-facing strings go through `i18n.tr` (or `trn`/`N_`) with `{placeholders}`, never an f-string, and need
   a Spanish entry in `locales/es.py`; `tests/test_i18n.py` fails on a missing, stale or mismatched entry.
   Not translated: log messages, currency and key names, PoEMarcut/poe.ninja/GitHub, and GGG's policy quotes
-  (About page, developer-mode dialog), which stay word for word in English. Check that longer Spanish fits.
+  (About page), which stay word for word in English. Check that longer Spanish fits.
 - Version lives in both `pyproject.toml` and `src/poemarcut/__init__.py` — bump together (`tests/test_build.py`
   checks they match).
 - Hotkey/clipboard/Win32 behaviour can't be exercised here; cover logic in `logic.py`/`item.py` with unit

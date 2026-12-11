@@ -162,7 +162,7 @@ class WindowPage(Page):
             tr("Share with a friend"),
             tr(
                 "Save your pricing, currencies, hotkeys and window choices to a file, or load someone else's. "
-                "League, delays, start-up and developer mode stay as they are."
+                "League, delays and start-up stay as they are."
             ),
             controls(self.export_button, self.import_button),
         )
